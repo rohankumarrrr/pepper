@@ -123,12 +123,15 @@ function syncLevers(except) {
 function firstFullYear(O) { const d = D.parseD(O.start); return d.y + (d.m > 1 || d.d > 15 ? 1 : 0); }
 function compute() {
   applyLocks();
-  const p = D.normalize(plan);
+  const p = D.normalize(plan), blocked = problems => { R = { problems, plan: p }; };
+  try { work(p, blocked); } catch (e) { console.error(ID, e); blocked([window.PepperState.reasonOf(e)]); }
+}
+function work(p, blocked) {
   if (shared && !shared.archived) p.bills = shared.S.billsRaw;
   const H = shared && window.PepperState.handoffFor(shared.S, { id: ID }, p);
   if (H) p.handoff = H;
   const problems = D.validate(p);
-  if (problems.length) { R = { problems, plan: p }; return; }
+  if (problems.length) return blocked(problems);
   R = Object.assign(D.compare(p), { plan: p, problems });
   R.fire = {}; for (const k of KEYS) R.fire[k] = D.fireOf(p, k, R.sims[k]);
   R.leader = R.ranking[0]; R.runner = R.ranking[1] || null;

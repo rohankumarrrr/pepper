@@ -7,7 +7,7 @@ const Demo = require('../api/demo.js');
 
 const root = path.join(__dirname, '..');
 
-test('a reload that fails on one simulation leaves every page drawing from the models that did build', async () => {
+test('a reload after which one simulation can’t be worked out still brings every page up to date', async () => {
   const seed = demoSeed('2026-11-25'), id = 'second-look', twin = JSON.parse(seed.docs[`decision/${Demo.SIM_ID}`]);
   seed.docs[`decision/${id}`] = JSON.stringify(twin);
   seed.docs.decisions = JSON.stringify(JSON.parse(seed.docs.decisions).concat({ id, title: 'Second look', kind: 'Job offer', status: 'deciding', opened: '2026-11-25', options: Object.entries(twin.plan.options).map(([key, o]) => ({ key, name: o.name })) }));
@@ -15,8 +15,9 @@ test('a reload that fails on one simulation leaves every page drawing from the m
   await R.boot();
   twin.plan.options = { northwind: 7 };
   R.store.docs.set(`decision/${id}`, { text: JSON.stringify(twin), savedAt: null });
-  await assert.rejects(R.H.loadAll(), 'the broken simulation fails the reload');
+  await R.H.loadAll();
   await R.settle();
+  assert.deepStrictEqual(R.H.S.decisions.filter(d => R.H.S.models[d.id].error).map(d => d.id), [id]);
   for (const view of ['home', 'accounts', 'budget', 'taxes']) {
     R.ctx.location.hash = '#' + view;
     assert.doesNotThrow(() => R.H.route(), view);

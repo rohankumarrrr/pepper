@@ -66,7 +66,10 @@ function listHTML(ctx, all, openId, flowOf) {
   const item = d => {
     const M = S.models[d.id] || {}, on = d.id === openId, pick = decidedOf(d), opt = pick && (M.options || []).find(o => o.key === pick);
     let sub, tone;
-    if (M.flow) {
+    if (M.error || (M.flow && S.balances.length && !flowOf(d.id))) {
+      sub = `${M.flow ? 'Cash flow' : d.kind || 'Job offer'} · can’t be worked out`;
+      tone = d.archived ? 'mute' : 'bad';
+    } else if (M.flow) {
       const m = flowOf(d.id), C = m && m.C;
       sub = `Cash flow · ${opt ? `${opt.name} chosen` : C ? `${FP().shown(C).length} paths` : 'needs balances'}`;
       tone = d.archived ? 'mute' : pick ? 'good' : C && C.none.sum.need ? 'bad' : 'v';
@@ -172,11 +175,12 @@ function notesHTML(d, m, M) {
   return `${rows.length ? U.card({ title: 'Archived paths', meta: `${rows.length} set aside` }, rows.join('')) : ''}<div id="sims-journal" class="sims-journal"></div>`;
 }
 
-function flowHTML(ctx, d, F, tab) {
+function flowHTML(ctx, d, F, tab, broken) {
   const M = ctx.S.models[d.id], m = F && F.model;
   const tools = m ? `<button type="button" class="btn out" data-sim-inputs aria-haspopup="dialog" aria-label="Model inputs">${ic('sliders')}<span class="lb">Model inputs</span></button>` : '';
   const need = m && m.C.none.sum.need;
   const tabs = `<nav class="tabs" aria-label="Simulation views">${TABS.map(([k, l]) => `<a href="#sim/${esc(d.id)}${k === 'overview' ? '' : '/' + k}"${k === tab ? ' aria-current="page"' : ''}>${l}</a>`).join('')}</nav>`;
+  if (broken) return `${head(d, 'bad', 'trend')}${U.empty('This simulation can’t be worked out', `${esc(broken)} If something changed it, undo that on <a href="#activity">Activity</a>.`)}`;
   if (!m) return `${head(d, 'mute', 'trend')}${U.empty('This simulation needs today’s balances', 'Press the sync status in the sidebar to refresh.')}`;
   const sel = FP().selected();
   const body = tab === 'days' ? daysHTML(m, M, sel) : tab === 'assumptions' ? assumptionsHTML(m, M) : tab === 'notes' ? notesHTML(d, m, M)
@@ -301,10 +305,10 @@ function render(el, ctx) {
       return;
     }
   }
-  let F = null;
-  if (d && M && M.flow && !editing) { try { F = ctx.flowCtx(d.id, tab); } catch (e) { F = null; } }
+  let F = null, broken = (M && M.flow && M.error) || null;
+  if (d && M && M.flow && !editing) { try { F = ctx.flowCtx(d.id, tab); } catch (e) { broken = ctx.PS.reasonOf(e); } }
   const paint = () => {
-    const open = adding || editing ? '<div class="sims-edit" id="sims-editor"></div>' : !d ? '' : M.flow ? flowHTML(ctx, d, F, tab) : offerHTML(d, ctx.sub);
+    const open = adding || editing ? '<div class="sims-edit" id="sims-editor"></div>' : !d ? '' : M.flow ? flowHTML(ctx, d, F, tab, broken) : offerHTML(d, ctx.sub);
     el.innerHTML = `<div class="sims-open">${open}</div>`;
     if (adding || editing) return editor(el.querySelector('#sims-editor'), ctx, editing ? d.id : null);
     if (!F || !F.model) return;

@@ -754,7 +754,7 @@ function compare(plan) {
   const keys = Object.keys(plan.options), sims = {};
   for (const k of keys) {
     sims[k] = simulate(plan, k);
-    if (!sims[k].end) throw new Error(`${plan.options[k].name}: the simulation ends in ${effectiveHorizon(plan)}, so it has no months left to run. Set global.horizon to a later year.`);
+    if (!sims[k].end) throw new Error(`${plan.options[k].name}: the simulation ends in ${effectiveHorizon(plan)}, so it has no months left to run. Set ${keys.length > 1 ? 'Compare' : 'Project'} through (global.horizon) to a later year.`);
   }
   const ranking = keys.slice().sort((a, b) => sims[b].end.nw - sims[a].end.nw);
   return { keys, sims, ranking, horizon: effectiveHorizon(plan) };

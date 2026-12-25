@@ -72,6 +72,7 @@ function showStatus() {
 
 function styleModel(id) {
   const d = S.decisions.find(x => x.id === id), M = S.models[id];
+  if (M.error) { M.styles = optionStyles(M.options = (d.options && d.options.length ? d.options : M.options).map(o => Object.assign({}, o))); return; }
   if (M.flow) {
     const options = Object.entries(M.defaults.paths || {}).map(([key, P]) => ({ key, name: P.name, color: P.color }));
     M.styles = optionStyles(options);
@@ -95,7 +96,7 @@ function costSources() {
   const out = [], bd = baseDecision();
   for (const d of S.decisions.filter(x => !isArchived(x))) {
     const M = S.models[d.id];
-    if (!M || M.flow) continue;
+    if (!M || M.flow || M.error) continue;
     for (const [key, O] of Object.entries((M && M.shared && M.shared.options) || {})) out.push({
       id: `decision:${d.id}:${key}`, decision: d.id, option: key, name: O.name, title: d.title, base: (d.decided || d.base) === key, start: O.start,
       onPlan: !!bd && bd.id === d.id && (d.decided || d.base) === key,
@@ -253,16 +254,16 @@ function rebuild(H) {
   const docs = H.docs;
   S.hubDocs = docs;
   for (const d of docs.decisions) {
-    const def = docs[`decision/${d.id}`], flow = def.type === 'cashflow', doc = docs[`plan/${d.id}`];
-    if (!flow && !def.plan) throw new Error(`${d.id} has no plan`);
-    S.planDocs[d.id] = flow && !(doc && doc.plan) ? { savedAt: null, plan: {} } : doc;
+    const def = docs[`decision/${d.id}`] || {}, doc = docs[`plan/${d.id}`];
+    S.planDocs[d.id] = def.type === 'cashflow' && !(doc && doc.plan) ? { savedAt: null, plan: {} } : doc;
   }
   PS.load(S, PS.fromHub(H));
   redoTaxEdits();
   if (S.invError) console.error('Investments', S.invError);
-  for (const d of S.decisions) if (!S.models[d.id].error) styleModel(d.id);
-  const failed = S.decisions.map(d => S.models[d.id]).find(M => M.error);
-  if (failed) throw new Error(failed.error);
+  for (const d of S.decisions) {
+    styleModel(d.id);
+    if (S.models[d.id].error) console.error(d.id, S.models[d.id].error);
+  }
   refreshPlannedPeriods();
   syncNote();
 }

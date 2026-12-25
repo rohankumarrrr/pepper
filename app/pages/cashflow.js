@@ -174,12 +174,11 @@ const INCOME_LOOK = { pay: ['gym', 'bank'], signOn: ['nightlife', 'star'], bonus
 const cardShort = name => `${String(name || 'Card').split(' ')[0]} statement`;
 
 function flowOf(ctx) {
-  const S = ctx.S, d = (S.decisions || []).find(x => !ctx.PS.isArchived(x) && S.models[x.id] && S.models[x.id].flow) || null;
-  const m = ctx.flowModel(d ? d.id : null);
+  const { d, m } = ctx.PS.firstFlow(ctx.S, ctx.flowModel);
   if (!m || !m.C) return null;
   const C = m.C, chosen = d && d.decided && C.paths[d.decided] && !C.paths[d.decided].blocked ? C.paths[d.decided] : null;
   const R = chosen && chosen.R.after ? chosen.R.after : C.none;
-  return { d, C, R, chosen, T: ctx.PS.netWorthTimeline(S) };
+  return { d, C, R, chosen, T: ctx.PS.netWorthTimeline(ctx.S) };
 }
 
 function history(ctx, from, to) {

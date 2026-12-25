@@ -369,10 +369,10 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: { id: { type: 'string', description: 'A simulation id from the list' }, today: TODAY } },
     view(P, a) {
       const S = P.S;
-      if (!a.id) return { simulations: S.decisions.map(d => Object.assign(pick(d, ['id', 'title', 'status', 'base', 'decided', 'archived']), { type: d.type || 'job offer', run: !!S.models[d.id] })) };
+      const problemOf = d => S.models[d.id].error || (S.models[d.id].flow && (P.flowModel(d.id) || {}).error) || null;
+      if (!a.id) return { simulations: S.decisions.map(d => { const problem = problemOf(d); return Object.assign(pick(d, ['id', 'title', 'status', 'base', 'decided', 'archived']), { type: d.type || 'job offer', run: !problem }, problem ? { problem } : {}); }) };
       const d = S.decisions.find(x => x.id === a.id), M = S.models[a.id];
       if (!d) throw bad(`No simulation ${a.id}.`);
-      if (!M) return { id: d.id, title: d.title, note: 'Pepper can\'t run this one: its saved plan is missing or broken.' };
       if (M.flow) {
         const m = P.flowModel(a.id);
         if (!m || m.error) throw bad(m ? m.error : 'No balances yet to run it on.');

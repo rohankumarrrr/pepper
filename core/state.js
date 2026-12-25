@@ -70,8 +70,8 @@ const forecastCtx = (S, path) => ({ today: S.today, periods: periodList(S), dail
   lastImport: S.lastImport, events: S.events, path: path || S.path, categories: CATS(S), deposits: S.deposits, bills: S.bills, transactions: S.transactions, sales: S.sales || [] });
 
 function netWorthTimeline(S) {
-  const today = S.today, d = baseDecision(S), M = d && S.models[d.id], H = M && M.handoff;
-  const baseKey = d && M && !M.flow ? (d.decided || d.base || (M.ranking || [])[0]) : null;
+  const today = S.today, d = baseDecision(S), M = modelOf(S, d), H = M && M.handoff;
+  const baseKey = M ? (d.decided || d.base || M.ranking[0]) : null;
   const lastEnd = periodList(S).map(p => p.end).sort().pop();
   const ahead = key => !!H && !!H[key] && !H[key].started;
   const F = ahead(baseKey) ? H[baseKey].forecast : lastEnd && lastEnd >= today ? FC.run(forecastCtx(S), { until: BU.addDays(lastEnd, 1), assumptions: S.assumptions || {} }) : null;
@@ -173,11 +173,22 @@ function handoffFor(S, d, shared) {
   for (const h of Object.values(H)) if (h.withPlanPay) h.payFrom = (followed && followed.name) || 'your job';
   return Object.keys(H).length ? H : null;
 }
+const namesOf = d => (d.options || []).map(o => ({ key: o.key, name: o.name }));
+const reasonOf = e => (/^(Type|Range|Reference)Error$/.test(e.name) ? `Part of it is missing or can’t be read (${e.message}).` : e.message);
+function failedModel(d, M, e) {
+  for (const k of ['sims', 'ranking', 'horizon', 'handoff']) delete M[k];
+  return Object.assign(M, { error: reasonOf(e), options: M.options && M.options.length ? M.options : namesOf(d) });
+}
 function simulateDecision(S, id) {
   const d = S.decisions.find(x => x.id === id), M = S.models[id];
-  M.plan = S.plans[id];
+  try { runDecision(S, d, M); } catch (e) { failedModel(d, M, e); }
+}
+function runDecision(S, d, M) {
+  M.plan = S.plans[d.id];
   M.shared = DE.normalize(M.plan);
   if (!d.archived) M.shared.bills = S.billsRaw;
+  const problems = DE.validate(M.shared);
+  if (problems.length) throw new Error(problems.join(' '));
   M.handoff = handoffFor(S, d, M.shared);
   if (M.handoff) M.shared.handoff = M.handoff;
   const c = DE.compare(M.shared);
@@ -195,9 +206,10 @@ function addsUpTo(total, rows, within = 0) {
   const go = (k, left) => Math.abs(left) <= within || (k < parts.length && tries-- > 0 && left >= room[k][0] - within && left <= room[k][1] + within && (go(k + 1, left - parts[k]) || go(k + 1, left)));
   return go(0, cents(total)) || (tries > 0 ? false : null);
 }
+const withSavedPaths = (def, saved) => mergeDeep(clone(def.plan), (saved && saved.plan) || {});
 function flowPlan(id, doc) {
-  const def = doc(`decision/${id}`), saved = doc(`plan/${id}`);
-  return def && def.type === 'cashflow' ? mergeDeep(clone(def.plan), (saved && saved.plan) || {}) : null;
+  const def = doc(`decision/${id}`);
+  return def && def.type === 'cashflow' && def.plan ? withSavedPaths(def, doc(`plan/${id}`)) : null;
 }
 function saleChosenOn(decisions, doc) {
   return (decisions || []).filter(d => {
@@ -293,7 +305,6 @@ const fromHub = H => ({ docs: H.docs, expenses: H.expenses, series: Object.fromE
 
 function load(S, data) {
   const doc = k => (data.docs || {})[k], series = n => ((data.series || {})[n]) || [];
-  S.skipped = [];
   S.models = {};
   const decisions = (Array.isArray(doc('decisions')) ? clone(doc('decisions')) : []).map(d => Object.assign(d, { summary: summaryOf(d, doc(`decision/${d.id}`)) }));
   const history = doc('budgets/history'), deposits = doc('budgets/deposits') || {}, bills = doc('budgets/bills') || {};
@@ -341,21 +352,21 @@ function load(S, data) {
   for (const y of S.taxYears) takeTax(S, y, doc(`taxes/${y}/inputs`), doc(`taxes/${y}/estimate`));
   S.taxYear = S.taxYears[S.taxYears.length - 1] || null;
   for (const d of S.decisions) {
-    const def = doc(`decision/${d.id}`) || {};
-    if (def.type === 'cashflow') {
-      S.models[d.id] = { flow: true, defaults: def.plan, options: Object.entries(def.plan.paths || {}).map(([key, X]) => ({ key, name: X.name })) };
-      S.plans[d.id] = flowPlan(d.id, doc);
-      continue;
-    }
-    let defaults;
-    if (def.plan) defaults = DE.normalize(def.plan);
-    else { S.skipped.push(d.id); continue; }
-    const P = doc(`plan/${d.id}`) || {};
-    S.models[d.id] = { defaults };
-    S.plans[d.id] = withShared(S, d, mergeDeep(DE.clone(defaults), P.plan || {}), defaults);
-    try { simulateDecision(S, d.id); } catch (e) { Object.assign(S.models[d.id], { error: e.message, handoff: null }); }
+    try { takeDecision(S, d, doc(`decision/${d.id}`) || {}, doc(`plan/${d.id}`) || {}); } catch (e) { failedModel(d, S.models[d.id], e); }
   }
   return S;
+}
+function takeDecision(S, d, def, saved) {
+  const M = S.models[d.id] = def.type === 'cashflow' ? { flow: true, defaults: def.plan || {} } : {};
+  if (!def.plan) throw new Error('Its terms are missing.');
+  if (M.flow) {
+    M.options = Object.entries(def.plan.paths || {}).map(([key, X]) => ({ key, name: X.name }));
+    S.plans[d.id] = withSavedPaths(def, saved);
+    return;
+  }
+  M.defaults = DE.normalize(def.plan);
+  S.plans[d.id] = withShared(S, d, mergeDeep(DE.clone(M.defaults), saved.plan || {}), M.defaults);
+  simulateDecision(S, d.id);
 }
 
 function refreshPlannedPeriods(S) {
@@ -427,9 +438,13 @@ const openingFor = (S, timeline, day) => {
   if (!F || day > F.until) F = FC.run(forecastCtx(S), { until: day, assumptions: S.assumptions || {} });
   const x = F && FC.on(F, BU.addDays(day, -1)); return x ? x.cash : null;
 };
-const flowDecisions = S => S.decisions.filter(x => !isArchived(x) && S.models[x.id] && S.models[x.id].flow);
+const flowDecisions = S => S.decisions.filter(x => !isArchived(x) && S.models[x.id] && S.models[x.id].flow && !S.models[x.id].error);
+function firstFlow(S, flowModel) {
+  for (const d of flowDecisions(S)) { const m = flowModel(d.id); if (m && m.C) return { d, m }; }
+  return { d: null, m: flowModel(null) };
+}
 const bankRun = (S, flowModel) => {
-  const d = flowDecisions(S)[0] || null, m = flowModel(d ? d.id : null), C = m && m.C, chosen = C && d && d.decided && C.paths[d.decided];
+  const { d, m } = firstFlow(S, flowModel), C = m && m.C, chosen = C && d && d.decided && C.paths[d.decided];
   return !C ? null : chosen ? chosen.R.after || chosen.R : C.none;
 };
 
@@ -471,14 +486,30 @@ function flowCtx(S, id) {
   };
 }
 function plannedSales(S) {
-  return flowDecisions(S).filter(d => d.decided).map(d => {
+  const saleOf = d => {
     const ctx = flowCtx(S, d.id), sale = ctx && CF.plannedSale(ctx, S.plans[d.id], d.decided);
     return sale && Object.assign(sale, { id: `sale:${d.id}`, decision: d.id, from: `${d.title}: ${S.plans[d.id].paths[d.decided].name}` });
+  };
+  return flowDecisions(S).filter(d => d.decided).map(d => {
+    try { return saleOf(d); } catch (e) { failedModel(d, S.models[d.id], e); return null; }
   }).filter(Boolean).sort((a, b) => (a.on < b.on ? -1 : a.on > b.on ? 1 : 0)).slice(0, 1);
 }
-const flowModel = (S, id, plan) => { const ctx = flowCtx(S, id); return ctx && { C: CF.compare(ctx, plan || S.plans[id] || {}), ctx }; };
+function flowModel(S, id, plan) {
+  const { error } = S.models[id] || {};
+  if (error) throw new Error(error);
+  const ctx = flowCtx(S, id);
+  return ctx && { C: CF.compare(ctx, plan || S.plans[id] || {}), ctx };
+}
+const flowError = (S, id) => { try { flowModel(S, id); return null; } catch (e) { return reasonOf(e); } };
+function whyBroken(S, id, flowModel) {
+  const M = S.models[id];
+  if (!M || M.error || !M.flow) return (M && M.error) || null;
+  const m = flowModel(id);
+  return m ? m.error || null : flowError(S, id);
+}
+const brokenSimulations = (S, flowModel) => S.decisions.filter(d => !isArchived(d)).map(d => ({ id: d.id, title: d.title, inPlan: d === baseDecision(S), error: whyBroken(S, d.id, flowModel) })).filter(x => x.error);
 function flowAlerts(S, flowModel) {
-  const out = [], sims = flowDecisions(S);
+  const out = [], sims = flowDecisions(S).filter(d => (flowModel(d.id) || {}).C);
   for (const d of sims.length ? sims : [{ id: null, title: 'Cash flow' }]) {
     const m = flowModel(d.id), C = m && m.C;
     if (!C || !C.none.sum.need) continue;
@@ -510,7 +541,7 @@ function alerts(S, live) {
     pullError: live.pullError, daily: S.daily, transactions: S.transactions, events: S.events, path: S.path, A: live.A, bills: S.bills, expenses: S.expenses,
     tax: year ? { year, inputs: S.tax[year].inputs, result: live.taxResult(year), deposits: S.deposits, taxPayments: S.taxPayments } : null,
     plan: O ? { name: O.name, start: O.start, iraAnnual: +M.shared.global.iraAnnual || 0, ira: iraRoutes(S, live, M, M.sims[key]), k401Annual: +O.k401Annual || 0, health: O.health || null } : null,
-    cashflow: flowAlerts(S, live.flowModel), connections: S.connections, rewards: live.rewards(),
+    cashflow: flowAlerts(S, live.flowModel), broken: brokenSimulations(S, live.flowModel), connections: S.connections, rewards: live.rewards(),
     dismissed: S.alertsDoc.dismissed,
   });
 }
@@ -539,9 +570,7 @@ function build(data, opt) {
   const flows = {};
   function flowModelOnce(id) {
     if (flows[id] !== undefined) return flows[id];
-    const ctx = flowCtx(S, id);
-    if (!ctx) return (flows[id] = null);
-    try { return (flows[id] = { C: CF.compare(ctx, S.plans[id] || {}), ctx }); } catch (e) { return (flows[id] = { error: e.message }); }
+    try { return (flows[id] = flowModel(S, id)); } catch (e) { return (flows[id] = { error: reasonOf(e) }); }
   }
   let rewardsMemo;
   const rewardsOnce = () => (rewardsMemo !== undefined ? rewardsMemo : (rewardsMemo = rewards(S)));
@@ -579,7 +608,7 @@ const api = {
   build, load, fromHub, summaryOf, handoffFor, planEvents, mergeDeep, isArchived, kindsFor, netOf, partsOfBal, baseDecision, forecastCtx,
   payOfOption, payPartsOfOption, vestsOfOption, investOfOption, withShared, simulateDecision, refreshPlannedPeriods, settle, planGoal,
   netWorthTimeline, bankInterest, bankDividends, fidelityConversion, applyBankInterest, applyBankDividends, applyFidelityConversion, brokerageGains, applyBrokerageGains, FOLLOWED, retakeTax, plannedSales, saleChosenOn, saleRows, saleHits, settleSale, PENDING_DAYS,
-  openingFor, bankRun, latestBalances, flowModel, flowAlerts, rewards, alerts, cashFlow,
+  openingFor, bankRun, latestBalances, flowModel, firstFlow, flowError, reasonOf, flowAlerts, rewards, alerts, cashFlow,
 };
 if (node) module.exports = api; else root.PepperState = api;
 })(typeof window !== 'undefined' ? window : globalThis);

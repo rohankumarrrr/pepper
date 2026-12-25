@@ -207,6 +207,9 @@ function dataAlerts(ctx) {
     const oldest = stale.map(a => latest[a.id].date).sort()[0];
     out.push({ id: `stale-${oldest}`, group: 'data', level: 'warn', due: null, title: `Some balances are from ${label(oldest)}`, detail: `${stale.map(a => a.name).join(', ')}. ${staleWhy(stale, ctx.connections)}` });
   }
+  for (const x of ctx.broken || []) out.push({ id: `simulation-${x.id}`, group: 'data', level: 'warn', due: null, title: `“${x.title}” can’t be worked out`,
+    detail: `${x.error.replace(/ \(global\.\w+\)/, '').replace(/\.?$/, '.')}${x.inPlan ? ' Your plan follows it, so the pay and costs it adds are missing from your budget and forecast until it’s fixed.' : ''}`,
+    actions: [{ label: 'Open it', act: `go:sim/${x.id}` }] });
   if (ctx.pullError) out.push({ id: 'pull-error', group: 'data', level: 'warn', due: null, title: 'Pepper couldn’t refresh', detail: ctx.pullError });
   for (const c of ((ctx.coverage || {}).connections || []).filter(c => c.needsAttention)) out.push({
     id: `connection-${c.institution}`, group: 'data', level: 'warn', due: null, title: `${c.institution} needs you to sign in again`,
