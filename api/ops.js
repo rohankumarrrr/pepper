@@ -761,7 +761,7 @@ const OPS = [
     name: 'mark_received', kind: 'proposal', title: 'Mark expected money received',
     description: 'Marks money a budget period expects as received (or not), when it came in a way Pepper doesn\'t match on its own. Waits for the owner to apply it on Pepper\'s Activity page.',
     inputSchema: { type: 'object', properties: { period: { type: 'string' }, id: { type: 'string', description: 'The expected item\'s id: an event, or the period\'s own' }, received: { type: 'boolean', description: 'Default true' } }, required: ['period', 'id'] },
-    async prepare(store, a) {
+    async prepare(store, a, ctx) {
       const on = a.received !== false, ev = await read(store, 'plans/events');
       const e = ((ev && ev.plan && ev.plan.events) || []).find(x => x.id === a.id);
       if (e && !(+e.amount > 0)) throw bad(`${e.label} is money out, not money expected.`);
@@ -769,8 +769,8 @@ const OPS = [
         const p = (((doc && doc.plan) || {}).periods || []).find(x => x.id === a.period);
         if (!p) throw bad(`No saved budget period ${a.period}.`);
         let name;
-        if (e) { const n = (p.eventNotes = p.eventNotes || {}); (n[e.id] = n[e.id] || {}).received = on; name = e.label; }
-        else { const x = (p.incoming || []).find(z => z.id === a.id); if (!x) throw bad(`No expected money ${a.id} in ${p.label || p.id}.`); x.received = on; name = x.label; }
+        if (e) { const n = (p.eventNotes = p.eventNotes || {}); BU.markReceived(n[e.id] = n[e.id] || {}, on, ctx.today); name = e.label; }
+        else { const x = (p.incoming || []).find(z => z.id === a.id); if (!x) throw bad(`No expected money ${a.id} in ${p.label || p.id}.`); BU.markReceived(x, on, ctx.today); name = x.label; }
         return { doc, title: `Mark ${name} ${on ? 'received' : 'not received'} in ${p.label || p.id}` };
       };
       const probe = change(clone(await read(store, 'budgets/periods')));

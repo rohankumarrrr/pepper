@@ -10,6 +10,10 @@ const minD = (a, b) => (a < b ? a : b), maxD = (a, b) => (a > b ? a : b);
 const round2 = v => Math.round(v * 100) / 100;
 const sum = (xs, f) => xs.reduce((a, x) => a + (f ? f(x) : x), 0);
 const CATCH_UP_DAYS = 7, CHECK_SLIP_DAYS = 5;
+function markReceived(x, on, today) {
+  if (!on) delete x.markedOn; else if (today && !x.received) x.markedOn = today;
+  x.received = on;
+}
 const stillToCome = x => (x.received ? 0 : Math.max(0, x.receivedSoFar ? round2(x.amount - x.receivedSoFar) : +x.amount || 0));
 const checksToCome = x => (x.received ? [] : (x.checks || []).filter(c => !x.receivedOn || c.date > addDays(x.receivedOn, CHECK_SLIP_DAYS)));
 function catchingUp(off, moves) {
@@ -498,7 +502,7 @@ function analyze(period, ctx) {
     period: P, days: N, dayList, through, known, after, today, paceDay, measured,
     opening: { cash: openingCash, rows: openingRows, asOf: projected ? null : P.opening.asOf, projected, fromForecast, pendingNet: projected ? 0 : +P.opening.pendingNet || 0, betweenAccounts: projected ? 0 : +P.opening.betweenAccounts || 0, source: projected ? null : P.opening.source || null, corrections: projected ? [] : P.opening.corrections || [] },
     goalless, goal, endCash,
-    incoming, incomeIn, onTheWayAtStart: round2(onTheWayAtStart), onTheWayNow: round2(onTheWayNow),
+    incoming, incomeIn, depositsUsed: [...used], onTheWayAtStart: round2(onTheWayAtStart), onTheWayNow: round2(onTheWayNow),
     reserves, reservedAtStart: round2(reservedAtStart), reservesLeft: round2(reservesLeft),
     pot, potPerDay: round2(pot / N), plans, current, lines, totals: T, startingPlan: plans.length ? startingPlanOf(plans[0], lines) : null,
     now: Object.assign({ cash: cashNow, replanPot, replanFrom: today && today > P.start ? minD(today, P.end) : P.start }, kept ? { kept } : {}),
@@ -644,6 +648,6 @@ const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct
 function fmt(v) { const a = Math.abs(v), s = (v < 0 ? '−$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: a % 1 ? 2 : 0, maximumFractionDigits: 2 }); return s; }
 function label(d) { const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']; return M[+d.slice(5, 7) - 1] + ' ' + (+d.slice(8, 10)); }
 
-const api = { stillToCome, checksToCome, setAside, BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
+const api = { markReceived, stillToCome, checksToCome, setAside, BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Budget = api;
 })(typeof window !== 'undefined' ? window : globalThis);

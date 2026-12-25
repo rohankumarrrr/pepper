@@ -142,7 +142,7 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
   const dateOf = t => (t.pending ? t.date : t.madeOn || t.authorized_date || t.date);
   const shown = t => (+t.amount < 0 ? t.name || t.merchant_name : t.merchant_name || t.name) || '';
   const backlogBefore = A.dstr(A.dnum(today) - BACKLOG_DAYS), filedFrom = A.dstr(A.dnum(today) - SHOWN_FILED_DAYS);
-  const shaped = [], ask = [], filed = [], charges = [], moves = [], counts = { you: 0, pepper: 0, none: 0 };
+  const shaped = [], ask = [], filed = [], charges = [], moves = [], postings = [], counts = { you: 0, pepper: 0, none: 0 };
   for (const t of rows) {
     const r = results.get(t.transaction_id), id = idOf(t), date = dateOf(t), o = ov[id], trip = tripKeys[t.transaction_id], account = pairs[t.account_id];
     const type = (types[t.account_id] || {}).type, spend = type === 'depository' || type === 'credit', moneyIn = type === 'depository' && +t.amount < 0, backlog = date < backlogBefore;
@@ -162,6 +162,10 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
       charges.push({ date, amount: t.amount, key: LB.merchantKey(t, ownRe).key, name: shown(t), transfer: transfer || !!(said && said.transfer), line: line && line !== 'ignore' && line !== 'income' ? line : null });
     }
     counts[from]++;
+    const namesOwnBank = from !== 'you' && type === 'depository' && LB.merchantKey(t, ownRe).own;
+    const otherL = r.other && pairs[r.other] ? M.byAccount[pairs[r.other]] : null;
+    const bothSides = r.how === 'pair' && !!otherL && (otherL.bucket === 'cash' || otherL.bucket === 'card'), otherSideUnknown = !bothSides && (namesOwnBank || transfer);
+    if (!otherSideUnknown) postings.push({ id, account_id: account, date: bothSides ? r.since : date, posted: t.pending ? null : t.date, pending_at: t.pendingAt || null, posted_by: t.postedBy || null, amount: +t.amount || 0 });
     const shape = A.shapeRow(t, { id, account, date, category, transfer });
     shaped.push(shape);
     if (transfer) moves.push(Object.assign({ other_side: byId[r.otherId] ? idOf(byId[r.otherId]) : null, card_payment: LB.cardPayment(t) }, shape));
@@ -173,7 +177,9 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
   const held = new Set(Object.values(st.inBalance || {}).flatMap(days => Object.values(days).flatMap(rows => Object.keys(rows || {}))));
   for (const t of Object.values(st.removed || {})) {
     if (!(t.pending || held.has(idOf(t))) || !pairs[t.account_id] || live.has(t.first || t.transaction_id) || live.has(t.transaction_id)) continue;
-    shaped.push(A.shapeRow(t, { id: idOf(t), account: pairs[t.account_id], date: t.date, category: null, transfer: false, dropped: true }));
+    const id = idOf(t), account = pairs[t.account_id];
+    shaped.push(A.shapeRow(t, { id, account, date: t.date, category: null, transfer: false, dropped: true }));
+    if (held.has(id)) postings.push({ id, account_id: account, date: t.date, posted: null, amount: 0, dropped: true });
   }
   const g = Object.assign(A.assemble({ st, pairs, today, shaped }), { holdingsRaw: nativeHoldings(st, pairs) });
 
@@ -192,7 +198,7 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
   const events = [...new Set(Object.entries(cm.map || {}).filter(([, k]) => k === 'events').map(([n]) => 'events/' + n).concat(trips))];
   const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? -1 : 1);
   return {
-    g, bills: nativeBills(list.bills, charges, today), billSuggest: suggestBills(charges, list, today), moves, statementFacts, results, truth, rows, cardOf, tripCredits, shaped, counts, span: feedSpan(st, today),
+    g, bills: nativeBills(list.bills, charges, today), billSuggest: suggestBills(charges, list, today), moves, postings, statementFacts, results, truth, rows, cardOf, tripCredits, shaped, counts, span: feedSpan(st, today),
     review: { asOf: today, at: new Date().toISOString(), ask: ask.sort(newest).slice(0, 200), filed: filed.sort(newest).slice(0, 100), lines, events },
   };
 }
@@ -203,7 +209,7 @@ function finishInput(input, b, ledgerAccounts, matchAccounts) {
   const led = matchAccounts(b.g.accounts, ledgerAccounts).byAccount;
   const through = src => [...new Set(b.g.accounts.filter(a => a.source === src && !a.removed && led[a.account_id] && led[a.account_id].active !== false).map(a => a.institution_name))];
   const plaid = through('plaid'), simplefin = through('simplefin'), said = [plaid.length ? `Plaid for ${plaid.join(', ')}` : null, simplefin.length ? `SimpleFIN for ${simplefin.join(', ')}` : null].filter(Boolean);
-  return Object.assign(input, { statementFacts: b.statementFacts, moves: b.moves, feedFrom: b.span.from, wholeFrom: b.span.wholeFrom,
+  return Object.assign(input, { statementFacts: b.statementFacts, moves: b.moves, postings: b.postings, feedFrom: b.span.from, wholeFrom: b.span.wholeFrom,
     source: `Source: ${said.join(' and ') || 'no bank yet'}, read by Pepper. ${b.shaped.length} rows from ${b.span.from}; ${b.counts.you} filed by you, ${b.counts.pepper} by Pepper, ${b.counts.none} to file.` });
 }
 

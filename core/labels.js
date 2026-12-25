@@ -109,8 +109,9 @@ function transfers(all, accounts, extra, own) {
     }
     cand.sort((x, y) => x.w - y.w || (x.a.id < y.a.id ? -1 : x.a.id > y.a.id ? 1 : x.b.id < y.b.id ? -1 : x.b.id > y.b.id ? 1 : 0));
     for (const { a, b } of bestPairs(cand)) {
-      if (a.own) out.set(a.id, { how: 'pair', other: b.account, otherId: b.id });
-      if (b.own) out.set(b.id, { how: 'pair', other: a.account, otherId: a.id });
+      const since = a.date < b.date ? a.date : b.date;
+      if (a.own) out.set(a.id, { how: 'pair', other: b.account, otherId: b.id, since });
+      if (b.own) out.set(b.id, { how: 'pair', other: a.account, otherId: a.id, since });
     }
   }
   for (const t of rows) {
@@ -164,7 +165,7 @@ function run(rows, o) {
     while (j < sorted.length && sorted[j].date === sorted[i].date) j++;
     for (let k = i; k < j; k++) {
       const t = sorted[k], tr = T.get(t.transaction_id), inc = tr ? null : incomeKind(t, accounts[t.account_id]);
-      out.set(t.transaction_id, tr ? { kind: 'transfer', how: tr.how, other: tr.other, otherId: tr.otherId || null, tier: 'sure' } : inc ? { kind: 'income', income: inc, tier: 'sure' } : Object.assign({ kind: 'spend' }, predict(t, index, o.rules, own, o.kinds)));
+      out.set(t.transaction_id, tr ? { kind: 'transfer', how: tr.how, other: tr.other, otherId: tr.otherId || null, since: tr.since || null, tier: 'sure' } : inc ? { kind: 'income', income: inc, tier: 'sure' } : Object.assign({ kind: 'spend' }, predict(t, index, o.rules, own, o.kinds)));
     }
     for (let k = i; k < j; k++) { const truth = o.truth && o.truth(sorted[k].transaction_id); if (truth && !truth.transfer) learn(index, sorted[k], truth.key, own); }
     i = j;

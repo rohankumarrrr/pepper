@@ -563,7 +563,7 @@ function startNotes(H) {
   const day = (d, n) => window.Budget.addDays(d, n);
   return KEYS.filter(k => H[k]).flatMap(k => {
     const h = H[k], name = esc(plan.options[k].name || k), eve = day(h.date, -1), at = h.started ? h.at : {}, late = at.oldest && at.oldest < day(eve, -STALE_START_DAYS);
-    return [h.started ? `${name} has started, so it keeps ${at.day > eve ? `the first balances Pepper has, from ${dateName(at.day)}` : `the balances from ${dateName(eve)}`}.${late ? ` One of them was last read on ${dateName(at.oldest)}.` : ''}${(at.unread || []).map(a => ` ${esc(a.name)} isn’t in them: Pepper first read it on ${dateName(a.from)}.`).join('')}` : '',
+    return [h.started ? `${name} has started, so it keeps ${at.day > eve ? `the first balances Pepper has, from ${dateName(at.day)}` : `the balances from ${dateName(eve)}`}.${late ? ` One of them was last read on ${dateName(at.oldest)}.` : ''}${(at.unread || []).map(a => ` ${esc(a.name)} isn’t in them: Pepper first read it on ${dateName(a.from)}.`).join('')}${Math.abs(at.onTheWay || 0) >= 1 ? ` Money still to come or go that evening is counted too: ${sgn(at.onTheWay)}.` : ''}` : '',
       h.payFrom ? `${name} starts with your pay from ${esc(h.payFrom)} until ${dateName(h.date)}.` : ''];
   }).filter(Boolean).map(t => `<p class="sub">${t}</p>`).join('');
 }

@@ -9,7 +9,7 @@ const { HELD_DAYS, chargesInBalance } = require('./held.js');
 const { PAIR_DAYS } = require('../../core/labels.js');
 const TAX_PAYMENT = /\birs\b|us ?treas|usataxpymt|dept?\.? of rev|department of revenue|franchise tax|div(ision)? of tax|taxation|\btax pay|nys dtf|nj div|comptroller/i;
 const RATE_CYCLES = 6, CYCLE_OFF_APY = 0.10, DEPOSIT_DAYS = 120;
-const depositsFrom = today => dstr(dnum(today) - DEPOSIT_DAYS);
+const depositsFrom = (today, periods) => (periods || []).map(p => p.start).concat(dstr(dnum(today) - DEPOSIT_DAYS)).sort()[0];
 
 function matchAccounts(bankAccounts, ledgerAccounts) {
   const eq = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
@@ -142,6 +142,28 @@ function heldInCardBalance(card, pendingRows) {
   if (card.account_type !== 'credit') return [];
   return chargesInBalance({ limit: card.limit, available: card.available_balance, current: card.current_balance }, pendingRows.filter(r => r.amount > 0)) || [];
 }
+function notInBalances(postings, heldNow, inBalance, from, today, kept, lastAsOf, timeZone) {
+  const out = {}, now = dnum(today), seenOn = at => dayOf(at, timeZone);
+  const keepBefore = kept ? dstr(Math.min(lastAsOf ? dnum(lastAsOf) : now - SETTLES_IN, Math.max((lastAsOf ? dnum(lastAsOf) : now) - SETTLES_IN, now - HELD_DAYS - 1))) : null;
+  if (keepBefore) for (const [d, v] of Object.entries(kept)) if (d <= keepBefore && v) out[d] = v;
+  const first = Math.max(dnum(from), keepBefore ? dnum(keepBefore) + 1 : dnum(from));
+  for (const p of postings) {
+    const acctHeld = (inBalance || {})[p.account_id] || {};
+    if (p.dropped) {
+      for (const [d, rows] of Object.entries(acctHeld)) if (dnum(d) >= first && d < today && rows && rows[p.id]) out[d] = (out[d] || 0) - rows[p.id];
+      continue;
+    }
+    const pendEnd = p.posted_by && p.pending_at ? dstr(Math.min(dnum(seenOn(p.pending_at)), dnum(seenOn(p.posted_by)) - 1)) : null;
+    const endDay = p.posted ? (pendEnd && pendEnd > p.posted ? pendEnd : p.posted) : today;
+    for (let n = Math.max(first, dnum(p.date)), last = Math.min(now, dnum(endDay)); n <= last; n++) {
+      if (n === now && heldNow.has(p.id)) continue;
+      const d = dstr(n), had = (acctHeld[d] || {})[p.id];
+      const add = had !== undefined ? p.amount - had : p.amount;
+      if (add) out[d] = (out[d] || 0) + add;
+    }
+  }
+  return Object.fromEntries(Object.entries(out).map(([d, v]) => [d, round2(v)]).filter(([, v]) => v).sort());
+}
 const dayOf = (at, timeZone) => (!timeZone || String(at || '').length <= 10 ? String(at || '').slice(0, 10) : new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at)));
 
 const ROWS_KEPT_DAYS = 400, SETTLES_IN = 45;
@@ -220,7 +242,7 @@ function summarize(input) {
       purchases.push({ id: t.transaction_id, date, key: k.key, amount: round2(amount), name: t.name || t.normalized_merchant || '', account: M.byAccount[t.account_id].id, pending: !!t.pending });
     }
   }
-  const depFrom = depositsFrom(today), interestByMonth = {}, incomeByMonth = {}, droppedPending = [], taxPayments = [];
+  const depFrom = depositsFrom(today, periods), interestByMonth = {}, incomeByMonth = {}, droppedPending = [], taxPayments = [];
   const depositOf = t => {
     const L = M.byAccount[t.account_id], date = String(t.date).slice(0, 10), amount = +t.amount || 0, cats = (t.plaid_category_strings || []).join('/');
     if (!L || t.plaid_deleted || amount >= 0 || date < depFrom) return null;
@@ -423,6 +445,7 @@ function summarize(input) {
       transactionsFrom: cacheFrom, transactionsThrough: cacheThrough, countsFrom: input.feedFrom || cacheFrom || null, pulledAt, pendingCount,
       uncategorized: { since: uncFrom, count: uncCount, net: round2(uncNet) }, pending, connections: conn,
       moves,
+      ...(input.postings ? { notInBalances: notInBalances(input.postings.filter(p => spendAccount(p.account_id)), new Set(held.map(r => r.id)), input.inBalance, depFrom, today, input.lastNotInBalances, input.lastAsOf, input.timeZone) } : {}),
     },
     rewriteFrom, feedFrom: input.feedFrom || null,
     daily: Object.values(daily).filter(d => d.count).map(d => Object.assign(d, { amount: round2(d.amount) })).sort((a, b) => (a.date + a.key < b.date + b.key ? -1 : 1)),
@@ -474,13 +497,15 @@ function purchasesFrom(input) {
 
 function summaryInput(o, g, read) {
   const claims = claimsOf(((read('plans/events.json') || {}).plan || {}).events || []);
-  const taken = assignClaims(g.transactions, claims);
+  const taken = assignClaims(g.transactions, claims), last = read('importers/bank/last-import.json') || {};
   return {
     today: o.today, timeZone: o.timeZone || null, inBalance: g.inBalance, pulledAt: new Date().toISOString(), cacheInfo: g.cacheInfo, connections: g.connections, accounts: g.accounts, history: g.history, transactions: g.transactions, interestTransactions: g.interestTransactions, pendingWithTransfers: g.pendingWithTransfers, holdings: g.holdingsRaw,
     catMap: Object.assign(read('budgets/category-map.json'), { claims, claimed: taken, txnOverrides: (read('budgets/txn-overrides.json') || {}).overrides || {} }),
     ledgerAccounts: read('profile/accounts.json').accounts,
     periods: ((read('budgets/periods.json') || {}).plan || {}).periods || [],
     lastDeposits: (read('budgets/local/deposits.json') || {}).deposits || [],
+    lastNotInBalances: (last.coverage && last.coverage.notInBalances) || null,
+    lastAsOf: last.asOf || null,
   };
 }
 

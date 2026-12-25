@@ -69,8 +69,9 @@ function planEvents(S) {
   const d = baseDecision(S), M = modelOf(S, d), O = M && M.shared.options[d.decided || d.base];
   return O ? movedEvents(S).concat(DE.oneTimePayments(O)) : movedEvents(S);
 }
+const UNFILED = new WeakMap();
 const forecastCtx = (S, path) => ({ today: S.today, periods: periodList(S), daily: S.daily, balances: S.balances, accounts: S.accounts,
-  lastImport: S.lastImport, events: S.events, path: path || S.path, categories: CATS(S), deposits: S.deposits, bills: S.bills, transactions: S.transactions, sales: S.sales || [] });
+  lastImport: S.lastImport, events: S.events, path: path || S.path, categories: CATS(S), deposits: S.deposits, bills: S.bills, transactions: S.transactions, unfiled: UNFILED.get(S) || [], sales: S.sales || [] });
 
 function netWorthTimeline(S) {
   const today = S.today, d = baseDecision(S), M = modelOf(S, d), H = M && M.handoff;
@@ -349,7 +350,9 @@ function load(S, data) {
   S.lotsDoc = lots && lots.plan ? lots : null;
   S.fidelityDoc = fidelity && fidelity.plan ? fidelity : { savedAt: null, plan: null };
   const asRead = holdings && holdings.holdings ? holdings : null;
-  const settled = settleSale({ accounts: S.accounts.accounts, balances: S.balances, netWorth: S.netWorth, lastImport: S.lastImport, holdings: asRead, periods: periodList(S), overrides: doc('budgets/txn-overrides'), review: doc('imports/review'), transactions: S.transactions, deposits: S.deposits, chosenOn: saleChosenOn(decisions, doc) });
+  const review = doc('imports/review') || null;
+  UNFILED.set(S, (review && review.ask) || []);
+  const settled = settleSale({ accounts: S.accounts.accounts, balances: S.balances, netWorth: S.netWorth, lastImport: S.lastImport, holdings: asRead, periods: periodList(S), overrides: doc('budgets/txn-overrides'), review, transactions: S.transactions, deposits: S.deposits, chosenOn: saleChosenOn(decisions, doc) });
   Object.assign(S, { balances: settled.balances, netWorth: settled.netWorth, lastImport: settled.lastImport, holdingsDoc: settled.holdings });
   S.inv = null;
   delete S.invError;

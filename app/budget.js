@@ -248,7 +248,7 @@ const Edits = {
     if (Number.isNaN(v)) { if (f !== 'spentBefore') return []; v = 0; }
     const list = sharedEvents(), e = list && list.find(x => x.id === row.id);
     if (row.event && e) {
-      if (f === 'spentBefore' || f === 'received') { const n = p.eventNotes = p.eventNotes || {}; (n[row.id] = n[row.id] || {})[f] = v; delete p.virtual; return ['period']; }
+      if (f === 'spentBefore' || f === 'received') { const n = p.eventNotes = p.eventNotes || {}, note = n[row.id] = n[row.id] || {}; if (f === 'received') B.markReceived(note, v, CTX.today); else note[f] = v; delete p.virtual; return ['period']; }
       if (f === 'happens') { const to = e.happens && e.happens.to; if (!v) delete e.happens; else e.happens = to && to > v ? { from: v, to } : v; return ['events']; }
       if (f === 'total' || f === 'amount') window.Events.typeAmount(e, v, sign < 0 ? 'out' : 'in'); else e[f] = v;
       return ['events'];
@@ -256,7 +256,8 @@ const Edits = {
     const own = (f === 'total' || f === 'spentBefore' ? p.reserves : p.incoming) || [];
     const t = own.find(x => x.id === row.id);
     if (!t) return [];
-    t[f] = v; delete t.estimate; delete p.virtual;
+    if (f === 'received') B.markReceived(t, v, CTX.today); else t[f] = v;
+    delete t.estimate; delete p.virtual;
     return ['period'];
   },
   add(p, out, o) {
