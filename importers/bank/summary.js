@@ -5,7 +5,7 @@ const dstr = n => new Date(n * DAY).toISOString().slice(0, 10);
 const localDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const EV = require('../../core/events.js');
 const INV = require('../../core/investments.js');
-const { HELD_DAYS, chargesInBalance } = require('./held.js');
+const { HELD_DAYS, chargesInBalance, sameDayAccounts } = require('./held.js');
 const { PAIR_DAYS } = require('../../core/labels.js');
 const TAX_PAYMENT = /\birs\b|us ?treas|usataxpymt|dept?\.? of rev|department of revenue|franchise tax|div(ision)? of tax|taxation|\btax pay|nys dtf|nj div|comptroller/i;
 const RATE_CYCLES = 6, CYCLE_OFF_APY = 0.10, DEPOSIT_DAYS = 120;
@@ -142,7 +142,7 @@ function heldInCardBalance(card, pendingRows) {
   if (card.account_type !== 'credit') return [];
   return chargesInBalance({ limit: card.limit, available: card.available_balance, current: card.current_balance }, pendingRows.filter(r => r.amount > 0)) || [];
 }
-function notInBalances(postings, heldNow, inBalance, from, today, kept, lastAsOf, timeZone) {
+function notInBalances(postings, heldNow, inBalance, from, today, kept, lastAsOf, timeZone, sameDay) {
   const out = {}, now = dnum(today), seenOn = at => dayOf(at, timeZone);
   const keepBefore = kept ? dstr(Math.min(lastAsOf ? dnum(lastAsOf) : now - SETTLES_IN, Math.max((lastAsOf ? dnum(lastAsOf) : now) - SETTLES_IN, now - HELD_DAYS - 1))) : null;
   if (keepBefore) for (const [d, v] of Object.entries(kept)) if (d <= keepBefore && v) out[d] = v;
@@ -150,11 +150,13 @@ function notInBalances(postings, heldNow, inBalance, from, today, kept, lastAsOf
   for (const p of postings) {
     const acctHeld = (inBalance || {})[p.account_id] || {};
     if (p.dropped) {
-      for (const [d, rows] of Object.entries(acctHeld)) if (dnum(d) >= first && d < today && rows && rows[p.id]) out[d] = (out[d] || 0) - rows[p.id];
+      const postedSameDay = p.posted && sameDay && sameDay.has(p.account_id) ? p.posted : null;
+      for (const [d, rows] of Object.entries(acctHeld)) if (dnum(d) >= first && d < today && (!postedSameDay || d < postedSameDay) && rows && rows[p.id]) out[d] = (out[d] || 0) - rows[p.id];
       continue;
     }
     const pendEnd = p.posted_by && p.pending_at ? dstr(Math.min(dnum(seenOn(p.pending_at)), dnum(seenOn(p.posted_by)) - 1)) : null;
-    const endDay = p.posted ? (pendEnd && pendEnd > p.posted ? pendEnd : p.posted) : today;
+    const postedEnd = p.posted ? (sameDay && sameDay.has(p.account_id) ? dstr(dnum(p.posted) - 1) : p.posted) : null;
+    const endDay = postedEnd ? (pendEnd && pendEnd > postedEnd ? pendEnd : postedEnd) : today;
     for (let n = Math.max(first, dnum(p.date)), last = Math.min(now, dnum(endDay)); n <= last; n++) {
       if (n === now && heldNow.has(p.id)) continue;
       const d = dstr(n), had = (acctHeld[d] || {})[p.id];
@@ -434,8 +436,23 @@ function summarize(input) {
     statements.push({ account: L.id, name: L.name, closedOn, dueOn, balance: owedAtClose, paid, credited, left: round2(Math.max(0, owedAtClose - paid - credited)), owedNow, postedSince: posted, balanceFrom: bank ? 'bank' : before[before.length - 1] });
   }
 
+  const rowsByAccount = {};
+  for (const c of accounts) {
+    const own = (input.interestTransactions || {})[c.account_id];
+    if (own && Array.isArray(own.transactions)) { rowsByAccount[c.account_id] = own.transactions; continue; }
+    const seen = new Map();
+    for (const t of (transactions || []).concat(input.moves || [], input.pendingWithTransfers || [])) {
+      if (t.account_id === c.account_id) seen.set(t.transaction_id || seen.size, t);
+    }
+    rowsByAccount[c.account_id] = [...seen.values()];
+  }
+  const sameDay = sameDayAccounts({ accounts, history, rowsByAccount, inBalance: input.inBalance, today, timeZone: input.timeZone, feedFrom: input.feedFrom || null });
+  const sameDayLedger = new Set([...sameDay].map(id => M.byAccount[id] && M.byAccount[id].id).filter(Boolean));
+  const joinNames = list => (list.length <= 1 ? list[0] || '' : `${list.slice(0, -1).join(', ')} and ${list[list.length - 1]}`);
+
   const openings = [], seenOn = at => dayOf(at, input.timeZone);
-  const notInYet = (t, on) => !!t.pending || !!(t.posted_by && seenOn(t.pending_at) >= on && seenOn(t.posted_by) > on) || String(t.posted || t.date).slice(0, 10) >= on;
+  const notInYet = (t, on) => !!t.pending || !!(t.posted_by && seenOn(t.pending_at) >= on && seenOn(t.posted_by) > on)
+    || (sameDay.has(t.account_id) ? String(t.posted || t.date).slice(0, 10) > on : String(t.posted || t.date).slice(0, 10) >= on);
   for (const p of periods || []) {
     const kept = p.opening && p.opening.accounts ? p.opening : null;
     if (p.start > today || (kept && !(kept.auto && kept.settlesOn >= today))) continue;
@@ -451,7 +468,10 @@ function summarize(input) {
       const L = M.byAccount[t.account_id], on = L && readOn[L.id], date = String(t.date).slice(0, 10), amount = +t.amount || 0;
       if (!on || date >= start) return [];
       const held = L.bucket === 'card' ? ((input.inBalance || {})[t.account_id] || {})[on] : {}, had = (held || {})[t.transaction_id];
-      if (t.plaid_deleted) { if (had !== undefined) putBack(L, had); return []; }
+      if (t.plaid_deleted) {
+        if (had !== undefined && !(!t.pending && sameDay.has(t.account_id) && String(t.posted || t.date).slice(0, 10) <= on)) putBack(L, had);
+        return [];
+      }
       if (!notInYet(t, on)) return [];
       if (!held && amount > 0 && date <= on) cantTell[L.id] = round2((cantTell[L.id] || 0) + amount);
       if (had > amount) putBack(L, had - amount);
@@ -464,9 +484,11 @@ function summarize(input) {
     const adjusted = [out ? `less ${out} charge${out === 1 ? '' : 's'}` : '', back ? `plus ${back} deposit${back === 1 ? '' : 's'} or refund${back === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
     const between = betweenAccounts({ moves: input.moves || [], readOn, start, notInYet, ledgerOf: t => M.byAccount[t.account_id], seenOn: t => seenOn(t.created_timestamp) });
     for (const x of between.late) byAccount[x.id] = round2((byAccount[x.id] || 0) + x.amount);
+    const sameDayUsed = ledgerAccounts.filter(L => L.id in readOn && sameDayLedger.has(L.id));
     const source = [`Bank balances as last read on ${read}${older.length ? ` (${older.map(L => `${L.name}’s is from ${readOn[L.id]}`).join(', ')})` : ''}${adjusted ? `, ${adjusted} from before the period that ${one ? 'wasn' : 'weren'}’t in them yet` : ''}`]
       .concat(ledgerAccounts.filter(L => cantTell[L.id]).map(L => `Pepper couldn’t tell whether ${L.name}’s balance already held ${usd(cantTell[L.id])} of that. If it did, this opening is too low by that much`))
-      .concat(ledgerAccounts.filter(L => neverPosted[L.id]).map(L => `${L.name}’s balance held ${usd(neverPosted[L.id])} of charges the bank has since dropped or lowered, so that was put back`), between.said).join('. ');
+      .concat(ledgerAccounts.filter(L => neverPosted[L.id]).map(L => `${L.name}’s balance held ${usd(neverPosted[L.id])} of charges the bank has since dropped or lowered, so that was put back`), between.said)
+      .concat(sameDayUsed.length ? [`${joinNames(sameDayUsed.map(L => L.name))} ${sameDayUsed.length === 1 ? 'was' : 'were'} counted as showing postings the same day`] : []).join('. ');
     openings.push({
       period: p.id, again: !!kept, asOf: start, accounts: accts, pendingNet: round2(pend.reduce((a, t) => a + (+t.amount || 0), 0)), pendingByAccount: byAccount,
       settlesOn: [dstr(dnum(start) + SETTLES_IN), ...ledgerAccounts.filter(L => L.bucket === 'card' && readOn[L.id]).map(L => dstr(dnum(readOn[L.id]) + HELD_DAYS))].sort()[0],
@@ -508,7 +530,7 @@ function summarize(input) {
       transactionsFrom: cacheFrom, transactionsThrough: cacheThrough, countsFrom: input.feedFrom || cacheFrom || null, pulledAt, pendingCount,
       uncategorized: { since: uncFrom, count: uncCount, net: round2(uncNet) }, pending, connections: conn,
       moves,
-      ...(input.postings ? { notInBalances: notInBalances(input.postings.filter(p => spendAccount(p.account_id)), new Set(held.map(r => r.id)), input.inBalance, depFrom, today, input.lastNotInBalances, input.lastAsOf, input.timeZone) } : {}),
+      ...(input.postings ? { notInBalances: notInBalances(input.postings.filter(p => spendAccount(p.account_id)), new Set(held.map(r => r.id)), input.inBalance, depFrom, today, input.lastNotInBalances, input.lastAsOf, input.timeZone, sameDay) } : {}),
     },
     rewriteFrom, feedFrom: input.feedFrom || null,
     daily: Object.values(daily).filter(d => d.count).map(d => Object.assign(d, { amount: round2(d.amount) })).sort((a, b) => (a.date + a.key < b.date + b.key ? -1 : 1)),

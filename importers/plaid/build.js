@@ -179,7 +179,7 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
     if (!(t.pending || held.has(idOf(t))) || !pairs[t.account_id] || live.has(t.first || t.transaction_id) || live.has(t.transaction_id)) continue;
     const id = idOf(t), account = pairs[t.account_id];
     shaped.push(A.shapeRow(t, { id, account, date: t.date, category: null, transfer: false, dropped: true }));
-    if (held.has(id)) postings.push({ id, account_id: account, date: t.date, posted: null, amount: 0, dropped: true });
+    if (held.has(id)) postings.push({ id, account_id: account, date: t.date, posted: t.pending ? null : t.date, amount: 0, dropped: true });
   }
   const g = Object.assign(A.assemble({ st, pairs, today, shaped }), { holdingsRaw: nativeHoldings(st, pairs) });
 
