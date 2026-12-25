@@ -3,7 +3,7 @@ const LB = require('../core/labels.js');
 const CN = require('./connections.js');
 const { BLOB_KEYS: K, objectIn, unreadable } = require('./blobs.js');
 
-const CAP_PER_DAY = 20, TIMED_EVERY_MS = 2 * 3600e3, PRESSED_EVERY_MS = 10 * 60e3, WINDOW_DAYS = 45, KEEP_DAYS = 400, TIMEOUT_MS = 30000, PAIR_DAYS = 5, UNLISTED_NOTE_DAYS = 14;
+const CAP_PER_DAY = 20, TIMED_EVERY_MS = 2 * 3600e3, OLD_AFTER_MS = 4 * TIMED_EVERY_MS, PRESSED_EVERY_MS = 10 * 60e3, WINDOW_DAYS = 45, KEEP_DAYS = 400, TIMEOUT_MS = 30000, PAIR_DAYS = 5, UNLISTED_NOTE_DAYS = 14;
 const DAY_MS = 864e5;
 const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return dflt; } };
 const dayIn = (tz, d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -56,17 +56,29 @@ async function stored(store) {
   return kept;
 }
 const about = (errors, id, conn) => errors.filter(e => e.account_id === id || (!!e.conn_id && e.conn_id === conn)), aboutNone = errors => errors.filter(e => !e.account_id && !e.conn_id);
-function withDropped(kept) {
+const failedFor = (rd, id) => {
+  const last = rd && rd.last, a = ((rd && rd.accounts) || {})[id];
+  if (!last || !a) return false;
+  return !last.ok || a.seen !== rd.lastOkAt || about(last.errors || [], id, a.conn).length > 0;
+};
+const readInFullAt = (rd, id) => {
+  const a = ((rd && rd.accounts) || {})[id];
+  if (!a) return null;
+  return 'readAt' in a ? a.readAt : failedFor(rd, id) ? null : a.seen || null;
+};
+function withDropped(kept, timeZone) {
   const last = kept.last || { ok: false, errors: [] };
-  const dropped = ([id, a]) => a.dropped || (last.ok && a.seen !== kept.lastOkAt && !about(last.errors, id, a.conn).length && !aboutNone(last.errors).length);
-  return Object.assign({}, kept, { accounts: Object.fromEntries(Object.entries(kept.accounts || {}).map(([id, a]) => [id, dropped([id, a]) ? Object.assign({}, a, { dropped: true }) : a])) });
+  const dropDay = last.at ? dayIn(timeZone, new Date(last.at)) : null;
+  const justDropped = ([id, a]) => !a.dropped && last.ok && a.seen !== kept.lastOkAt && !about(last.errors, id, a.conn).length && !aboutNone(last.errors).length;
+  return Object.assign({}, kept, { accounts: Object.fromEntries(Object.entries(kept.accounts || {}).map(([id, a]) => [id, Object.assign({}, a, { readAt: readInFullAt(kept, id) },
+    justDropped([id, a]) ? Object.assign({ dropped: true }, dropDay ? { droppedOn: dropDay } : {}) : {})])) });
 }
 async function connect(store, secret, setupToken, o) {
   await stored(store);
   const now = (o && o.now) || new Date(), url = await claim(setupToken, (o && o.fetchImpl) || fetch), conn = crypto.randomUUID(), at = now.toISOString();
   const kept = await stored(store);
   await store.putBlob(K.sfAccess, await CN.seal(secret, { url, conn, at }));
-  await store.putBlob(K.sfRead, JSON.stringify(kept ? Object.assign(withDropped(kept), { conn, last: null, gone: false }) : freshRead(conn, at, o && o.timeZone)));
+  await store.putBlob(K.sfRead, JSON.stringify(kept ? Object.assign(withDropped(kept, o && o.timeZone), { conn, last: null, errSince: {}, gone: false }) : freshRead(conn, at, o && o.timeZone)));
 }
 async function disconnect(store) {
   await stored(store);
@@ -80,7 +92,7 @@ async function accessIn(store, secret) {
   const o = await CN.unseal(secret, text), a = o && o.url ? accessOf(o.url) : null;
   return a ? Object.assign(a, { conn: o.conn, at: o.at }) : { locked: true };
 }
-const lockedOut = kept => Object.assign(withDropped(kept || {}), { gone: false, last: { at: ((kept || {}).last || {}).at || null, ok: false, errors: [{ code: 'gen.auth', msg: LOCKED }] } });
+const lockedOut = (kept, now, timeZone) => Object.assign(withDropped(kept || {}, timeZone), { gone: false, last: { at: ((kept || {}).last || {}).at || (now ? now.toISOString() : null), ok: false, errors: [{ code: 'gen.auth', msg: LOCKED }] } });
 
 function due(asked, now, pressed, firstForAccess) {
   const t = now.getTime(), kept = (asked || []).map(Date.parse).filter(x => t - x < DAY_MS && x <= t).sort((a, b) => a - b);
@@ -130,21 +142,72 @@ async function fetchAccounts(access, start, fetchImpl) {
   return Object.assign({ status: r.status }, parseAccounts(body));
 }
 
+const CARD = /\b(card|visa|mastercard|amex|discover)\b/i, CARD_PAYMENT = /\b(payment|autopay|thank you)\b/i, MOVED = /\btransfer\b/i, INTEREST = /\binterest\b/i;
+const normName = s => String(s || '').trim().replace(/\s+/g, ' ').toLowerCase();
+const isCredit = a => !/check|saving/i.test(a.name || '') && (CARD.test(a.name || '') || [a.balance].concat(Object.values(a.days || {})).some(v => v < 0));
+const accountKind = a => (isCredit(a) ? 'credit' : /check/i.test(a.name || '') ? 'checking' : 'savings');
+const matchKey = a => (a.conn && normName(a.name) ? `${a.conn}\0${accountKind(a)}\0${normName(a.name)}` : null);
+const errKey = e => (e.account_id ? `a:${e.account_id}` : e.conn_id ? `c:${e.conn_id}` : 'g');
 const failing = errors => errors.some(e => /^gen\./.test(e.code) && e.code !== 'gen.api');
 function merge(prev, got, o) {
-  const failed = !(got.status >= 200 && got.status < 300) || failing(got.errors), cut = addDays(o.readDay, -KEEP_DAYS), accounts = {};
-  Object.assign(accounts, withDropped(prev).accounts);
+  const failed = !(got.status >= 200 && got.status < 300) || failing(got.errors), cut = addDays(o.readDay, -KEEP_DAYS);
+  const base = withDropped(prev, o.timeZone).accounts, accounts = Object.assign({}, base);
+  const swaps = new Map();
+  if (!failed && !aboutNone(got.errors).length) {
+    const gotIds = new Set(got.accounts.map(a => a.id));
+    const prevByKey = new Map(), gotByKey = new Map();
+    for (const [id, a] of Object.entries(base)) {
+      if (a.dropped) continue;
+      const k = matchKey(a);
+      if (k) (prevByKey.get(k) || prevByKey.set(k, []).get(k)).push(id);
+    }
+    for (const a of got.accounts) {
+      const k = matchKey(a);
+      if (k) (gotByKey.get(k) || gotByKey.set(k, []).get(k)).push(a);
+    }
+    for (const [k, incoming] of gotByKey) {
+      const before = prevByKey.get(k);
+      if (!before || before.length !== 1 || incoming.length !== 1) continue;
+      const oldId = before[0], a = incoming[0];
+      if (oldId === a.id || (a.id in base) || gotIds.has(oldId)) continue;
+      if (about(got.errors, oldId, a.conn).length || about(got.errors, a.id, a.conn).length) continue;
+      swaps.set(a.id, oldId);
+    }
+    const taken = new Set(swaps.values());
+    for (const a of got.accounts) {
+      if (swaps.has(a.id) || (a.id in base)) continue;
+      const k = matchKey(a);
+      const prevCanon = k && Object.entries(base).find(([id, x]) => x.canon === a.id && matchKey(x) === k && !gotIds.has(id) && !taken.has(id));
+      if (prevCanon && !about(got.errors, prevCanon[0], a.conn).length && !about(got.errors, a.id, a.conn).length) { swaps.set(a.id, prevCanon[0]); taken.add(prevCanon[0]); }
+    }
+  }
+  const usedCanon = new Set(Object.entries(base).map(([id, x]) => x.canon || id));
+  const freeCanon = id => {
+    let c = `${id}:new`;
+    for (let n = 2; usedCanon.has(c); n++) c = `${id}:new${n}`;
+    return c;
+  };
   for (const a of got.accounts) {
-    const was = (prev.accounts || {})[a.id] || {}, clean = !failed && !about(got.errors, a.id, a.conn).length, rows = {};
+    const oldId = swaps.get(a.id), had = oldId ? base[oldId] : base[a.id], was = had || {};
+    if (oldId) delete accounts[oldId];
+    const answered = !failed && !about(got.errors, a.id, a.conn).length, clean = answered, rows = {};
     for (const [k, r] of Object.entries(was.rows || {})) if (r.date >= cut && !(clean && r.date >= o.start)) rows[k] = r;
     for (const t of a.transactions) rows[t.id] = { id: t.id, date: t.posted ? utcDay(t.posted * 1000) : t.transacted ? utcDay(t.transacted * 1000) : o.readDay, amount: t.amount, description: t.description, pending: t.pending };
     const days = Object.fromEntries(Object.entries(was.days || {}).filter(([d]) => d >= cut));
     if (a.balanceDate) { const d = dayIn(o.timeZone, new Date(a.balanceDate * 1000)); days[d < o.readDay ? d : o.readDay] = a.balance; }
     const on = a.balanceDate ? new Date(a.balanceDate * 1000).toISOString() : was.balanceAt || null, older = !!was.balanceAt && !!on && on < was.balanceAt, B = older ? was : a;
-    accounts[a.id] = { conn: a.conn, name: a.name, seen: o.at, balance: B.balance, available: B.available, balanceAt: older ? was.balanceAt : on, days, rows };
+    const canon = oldId ? (was.canon || oldId) : had ? (was.canon || null) : usedCanon.has(a.id) ? freeCanon(a.id) : null;
+    usedCanon.add(canon || a.id);
+    const readAt = answered ? o.at : (had ? was.readAt : null);
+    const neverRead = answered ? false : had ? !!was.neverRead : true;
+    accounts[a.id] = Object.assign({ conn: a.conn, name: a.name, seen: o.at, firstSeen: was.firstSeen || was.seen || o.at, readAt, balance: B.balance, available: B.available, balanceAt: older ? was.balanceAt : on, days, rows },
+      canon ? { canon } : {}, neverRead ? { neverRead: true } : {});
   }
+  const prevErr = prev.errSince || Object.fromEntries(((prev.last && prev.last.errors) || []).map(e => [errKey(e), prev.last.at || o.at]));
+  const errSince = {};
+  for (const e of got.errors) { const k = errKey(e); errSince[k] = prevErr[k] || o.at; }
   return Object.assign({}, prev, {
-    last: { at: o.at, ok: !failed, status: got.status, start: o.start, errors: got.errors }, lastOkAt: failed ? prev.lastOkAt || null : o.at,
+    last: { at: o.at, ok: !failed, status: got.status, start: o.start, errors: got.errors }, lastOkAt: failed ? prev.lastOkAt || null : o.at, errSince,
     connections: Object.assign({}, prev.connections, Object.fromEntries(got.connections.map(c => [c.id, { name: c.name, org: c.org }]))), accounts,
   });
 }
@@ -152,7 +215,7 @@ function merge(prev, got, o) {
 async function read(store, secret, o) {
   const now = o.now || new Date(), kept = await stored(store), idle = { read: kept, asked: false, refused: null, next: null };
   const access = await accessIn(store, secret);
-  if (access && access.locked) return Object.assign(idle, { read: lockedOut(kept), refused: 'locked' });
+  if (access && access.locked) return Object.assign(idle, { read: lockedOut(kept, now, o.timeZone), refused: 'locked' });
   if (o.ask === false || !access) return idle;
   const d = due(await askedLately(store, now), now, !!o.pressed, !kept || kept.conn !== access.conn || !kept.last);
   if (!d.ask) return Object.assign(idle, { refused: d.why, next: d.next });
@@ -166,7 +229,6 @@ async function read(store, secret, o) {
   return Object.assign(idle, { read: next, asked: true });
 }
 
-const CARD = /\b(card|visa|mastercard|amex|discover)\b/i, CARD_PAYMENT = /\b(payment|autopay|thank you)\b/i, MOVED = /\btransfer\b/i, INTEREST = /\binterest\b/i;
 const itemId = conn => 'simplefin:' + conn, accountId = id => 'simplefin:' + id;
 function kindOf(r, credit, ownRe, oppositeLeg) {
   const inward = r.amount < 0;
@@ -175,25 +237,55 @@ function kindOf(r, credit, ownRe, oppositeLeg) {
   if (oppositeLeg || MOVED.test(r.description) || (ownRe && ownRe.test(r.description))) return inward ? { primary: 'TRANSFER_IN', detailed: 'TRANSFER_IN_ACCOUNT_TRANSFER', confidence: 'HIGH' } : { primary: 'TRANSFER_OUT', detailed: 'TRANSFER_OUT_ACCOUNT_TRANSFER', confidence: 'HIGH' };
   return null;
 }
-function withSimplefin(st, rd, today) {
+function joinUnread(cur, next) {
+  if (!cur) return next;
+  const pick = (cur.since || cur.from || '') <= (next.since || next.from || '') ? cur : next;
+  const banks = cur.banks.concat(next.banks.filter(b => !cur.banks.includes(b)));
+  const pids = cur.pids.concat(next.pids.filter(p => !cur.pids.includes(p)));
+  return Object.assign({}, pick, { banks, pids });
+}
+function withSimplefin(st, rd, today, timeZone) {
   const out = Object.assign({}, st, { items: Object.assign({}, st.items), accounts: Object.assign({}, st.accounts), transactions: Object.assign({}, st.transactions), balances: Object.assign({}, st.balances) });
-  const found = { st: out, banks: [], notes: [] };
+  const found = { st: out, banks: [], notes: [], unread: null, dropped: [] };
   if (!rd || !(rd.last || rd.gone)) return found;
   const last = rd.last || { ok: true, errors: [], at: rd.lastOkAt };
   const plaidBanks = Object.values(st.items || {}).filter(i => !i.removed).map(i => i.institution).filter(Boolean), plaidRe = LB.ownBanks(plaidBanks), plaidRows = Object.values(st.transactions || {});
-  const already = new Set(), unnamed = aboutNone(last.errors);
-  for (const [id, a] of Object.entries(withDropped(Object.assign({}, rd, { last })).accounts)) {
+  const already = new Set(), unnamed = aboutNone(last.errors), coveredErrs = new Set();
+  const all = withDropped(Object.assign({}, rd, { last }), timeZone).accounts;
+  const bankOf = conn => ((rd.connections || {})[conn] || {}).name || 'SimpleFIN';
+  const maybeOtherId = (id, a) => {
+    const b = bankOf(a.conn), bn = normName(b), an = normName(a.name), ac = a.canon || id;
+    return Object.entries(all).some(([oid, o]) => {
+      if (o.dropped || !o.seen || (o.canon || oid) === ac) return false;
+      if ((o.firstSeen || o.seen) <= a.seen) return false;
+      const ob = bankOf(o.conn);
+      return (!!a.conn && o.conn === a.conn) || (bn && b !== 'SimpleFIN' && normName(ob) === bn) || (!!an && normName(o.name) === an && (b === 'SimpleFIN' || ob === 'SimpleFIN'));
+    });
+  };
+  for (const [id, a] of Object.entries(all)) {
     const errs = about(last.errors, id, a.conn), unlisted = last.ok && a.seen !== rd.lastOkAt;
     if (!a.seen) continue;
     const C = (rd.connections || {})[a.conn] || {}, bank = C.name || 'SimpleFIN';
     if (a.dropped) {
-      if (Date.parse(last.at) - Date.parse(a.seen) < UNLISTED_NOTE_DAYS * DAY_MS) found.notes.push(`SimpleFIN no longer lists ${a.name || 'an account'} at ${bank}, so Pepper stopped counting it.`);
+      const credit = isCredit(a), seenDay = dayIn(timeZone, new Date(a.seen));
+      const until = a.droppedOn ? addDays(a.droppedOn, -1) : seenDay;
+      found.dropped.push({ account_id: accountId(a.canon || id), institution_name: bank, account_type: credit ? 'credit' : 'depository', subtype: credit ? 'credit card' : /check/i.test(a.name) ? 'checking' : 'savings', name: a.name || 'Account', until });
+      if (Date.parse(last.at) - Date.parse(a.seen) < UNLISTED_NOTE_DAYS * DAY_MS) found.notes.push(
+        maybeOtherId(id, a) ? `SimpleFIN no longer lists ${a.name || 'an account'} at ${bank}, so Pepper stopped counting it; it may have come back under another id.`
+          : `SimpleFIN no longer lists ${a.name || 'an account'} at ${bank}, so Pepper stopped counting it.`);
       continue;
     }
-    if (plaidRe && plaidRe.test(`${C.name || ''} ${C.org || ''}`)) { already.add(bank); continue; }
+    if (plaidRe && plaidRe.test(`${C.name || ''} ${C.org || ''}`)) { for (const e of errs) coveredErrs.add(e); already.add(bank); continue; }
     const fresh = rd.gone || (last.ok && !unlisted && !errs.length), said = fresh ? [] : errs.length ? errs : unnamed.length ? unnamed : last.errors;
     if (!fresh) found.notes.push(`SimpleFIN couldn't read ${bank}${said.some(e => e.msg) ? ` (${said.map(e => e.msg).filter(Boolean).join(' ')})` : ''}, so Pepper shows what it last sent, from ${label(Object.keys(a.days || {}).sort().pop())}.`);
-    const credit = !/check|saving/i.test(a.name) && (CARD.test(a.name) || [a.balance].concat(Object.values(a.days || {})).some(v => v < 0)), pid = accountId(id), iid = itemId(a.conn), ownRe = LB.ownBanks(plaidBanks), sign = credit ? -1 : 1;
+    const credit = isCredit(a), pid = accountId(a.canon || id), iid = itemId(a.conn), ownRe = LB.ownBanks(plaidBanks), sign = credit ? -1 : 1;
+    if (!fresh && rd.last) {
+      for (const e of said) coveredErrs.add(e);
+      const since = a.readAt;
+      const eFrom = said.map(e => (rd.errSince || {})[errKey(e)]).filter(Boolean).sort()[0] || null;
+      const from = since || (a.neverRead && a.firstSeen) || eFrom || a.firstSeen || a.seen || a.balanceAt || rd.connectedAt || last.at || null;
+      found.unread = joinUnread(found.unread, { since, from, never: !since && !!a.neverRead, code: (said[0] || {}).code || 'not in its answer', oldAfter: OLD_AFTER_MS, banks: [bank], pids: [pid] });
+    }
     out.items[iid] = { via: 'simplefin', institution: bank, institution_id: null, added: rd.connectedAt, syncedAt: last.at, historyDone: true, lastTransactionsUpdate: a.balanceAt, removed: !!rd.gone, error: !fresh && CN.signsIn(last, said) ? 'ITEM_LOGIN_REQUIRED' : null };
     out.accounts[pid] = { item_id: iid, name: a.name || 'Account', official_name: null, mask: null, type: credit ? 'credit' : 'depository', subtype: credit ? 'credit card' : /check/i.test(a.name) ? 'checking' : 'savings',
       current: r2(sign * a.balance), available: a.available, limit: null, at: a.balanceAt };
@@ -206,12 +298,28 @@ function withSimplefin(st, rd, today) {
     }
     if (!found.banks.includes(bank)) found.banks.push(bank);
   }
+  if (!rd.gone && rd.last) {
+    for (const e of last.errors || []) {
+      if (coveredErrs.has(e)) continue;
+      if (e.account_id && all[e.account_id] && all[e.account_id].dropped) continue;
+      const C = e.conn_id ? (rd.connections || {})[e.conn_id] || {} : null;
+      if (C && plaidRe && plaidRe.test(`${C.name || ''} ${C.org || ''}`)) continue;
+      const bank = e.conn_id ? bankOf(e.conn_id) : 'SimpleFIN';
+      const from = (rd.errSince || {})[errKey(e)] || last.at || rd.connectedAt || (today ? `${today}T00:00:00.000Z` : null);
+      found.unread = joinUnread(found.unread, { since: null, from, never: true, code: e.code || 'error', oldAfter: OLD_AFTER_MS, banks: [bank], pids: [] });
+    }
+    if (!found.unread && !last.ok && !found.banks.length && !already.size) {
+      const from = (rd.errSince || {}).g || last.at || rd.connectedAt || (today ? `${today}T00:00:00.000Z` : null);
+      found.unread = { since: null, from, never: true, code: 'error', oldAfter: OLD_AFTER_MS, banks: ['SimpleFIN'], pids: [] };
+    }
+  }
+  if (found.unread) found.unread.bank = found.unread.banks.join(', ');
   for (const bank of already) found.notes.push(`${bank} already comes through Plaid, so Pepper leaves SimpleFIN's copy of it out.`);
-  if (!found.banks.length && !already.size && last.ok && !rd.gone) found.notes.push('SimpleFIN\'s last read had no accounts. Connect your bank at SimpleFIN Bridge, then refresh.');
+  if (!found.banks.length && !already.size && last.ok && !(last.errors || []).length && !rd.gone) found.notes.push('SimpleFIN\'s last read had no accounts. Connect your bank at SimpleFIN Bridge, then refresh.');
   return found;
 }
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const label = d => (d ? `${MONTHS[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}` : 'an unknown day');
 
-module.exports = { stored, CAP_PER_DAY, TIMED_EVERY_MS, PRESSED_EVERY_MS, WINDOW_DAYS, claim, connect, disconnect, due, read, withSimplefin };
+module.exports = { stored, CAP_PER_DAY, TIMED_EVERY_MS, OLD_AFTER_MS, PRESSED_EVERY_MS, WINDOW_DAYS, claim, connect, disconnect, due, read, withSimplefin };

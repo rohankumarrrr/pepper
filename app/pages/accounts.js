@@ -250,7 +250,8 @@ function connState(c, today) {
 }
 function statusLine(ctx) {
   const S = ctx.S, li = S.lastImport || {}, cov = li.coverage || {}, conns = (S.connections || {}).connections || [];
-  const bad = conns.some(c => c.state === 'login' || c.state === 'error' || (unreadOf(c) || {}).old) || (cov.connections || []).some(c => c.needsAttention);
+  const needsYou = c => { const unread = unreadOf(c); return c.state === 'login' || (unread ? unread.old : c.state === 'error'); };
+  const bad = conns.some(needsYou) || (cov.connections || []).some(c => c.needsAttention);
   const bits = [conns.length ? `${conns.length} connection${conns.length === 1 ? '' : 's'}` : 'No banks connected'];
   if (cov.transactionsThrough) bits.push(`transactions through ${U.dateLabel(cov.transactionsThrough)}`);
   const refreshed = ctx.refreshed();

@@ -1,10 +1,11 @@
 const test = require('node:test');
 const assert = require('node:assert');
-const { NOW, HOUR, MINUTE, TZ, KEYS, OPENED, clock, realTimeout, pepper, openPage } = require('./helpers/live-pulls.js');
+const { NOW, HOUR, MINUTE, TZ, KEYS, SETUP_TOKEN, OPENED, clock, realTimeout, pepper, openPage } = require('./helpers/live-pulls.js');
 const AL = require('../core/alerts.js');
 const API = require('../api/handlers.js');
 const BR = require('../api/brain.js');
 const CN = require('../api/connections.js');
+const SF = require('../api/simplefin.js');
 const SYNC = require('../importers/plaid/sync-core.js');
 
 const FIRST = 'access-sandbox-1', SUMMIT = 'access-sandbox-2', CODE = 'ACCESS_NOT_GRANTED', iso = ms => new Date(ms).toISOString();
@@ -353,4 +354,226 @@ test('one alert a bank, and none where the figures’ own age or that bank’s o
   const login = { state: 'login', error: 'ITEM_LOGIN_REQUIRED' }, coverage = { connections: [{ institution: 'First Bank', status: 'error', needsAttention: true, via: 'plaid' }] };
   assert.deepStrictEqual(of([first(5, login), summit(null)], { coverage }), ['connection-First Bank']);
   assert.deepStrictEqual(of([first(5, login), bank('item-2', 'First Bank', 5)], { coverage }), ['connection-First Bank', 'bank-unread-item-2'], 'two connections to one bank');
+});
+
+const SF_COASTAL = { conn_id: 'C1', name: 'Coastal Savings', org_url: 'https://coastal.example' };
+const SF_HARBOR = { conn_id: 'C2', name: 'Harbor Credit Union', org_url: 'https://harbor.example' };
+const sfAcct = (id, conn, name, bal, ms) => ({ id, conn_id: conn.conn_id, name, balance: String(bal), 'balance-date': Math.floor(ms / 1000) - 3600, transactions: [] });
+const sfServer = fn => async url => (/\/claim\//.test(url) ? { ok: true, status: 200, text: async () => 'https://user:pass@beta-bridge.simplefin.org/simplefin' } : fn(Date.now()));
+const sfJson = (status, body) => ({ ok: status < 300, status, json: async () => body });
+
+test('SimpleFIN waiting for its two-hour turn is never unread; failing shows last-read on Accounts, alerts after eight hours, suppresses duplicate stale alert after two days, and clears once read', async t => {
+  const P = await pepper(t), good = NOW - 10 * HOUR;
+  let reply = ms => sfJson(200, { errlist: [], connections: [SF_COASTAL, SF_HARBOR], accounts: [sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1713.4, ms), sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  const sf = sfServer(ms => reply(ms));
+  P.at(good);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(good), fetchImpl: sf, timeZone: TZ });
+  await P.pull(good, 'answers', sf);
+
+  await P.pull(good + 90 * MINUTE, 'answers', sf);
+  P.at(good + 95 * MINUTE);
+  assert.deepStrictEqual([(await freshness(P)).banksNotRead, await ids(P)], [undefined, []], 'waiting two-hour turn is never unread');
+
+  reply = () => sfJson(500, {});
+  for (const h of [2, 4, 6]) await P.pull(good + h * HOUR, 'answers', sf);
+  await P.pull(good + 7 * HOUR - 5 * MINUTE, 'answers', sf);
+  P.at(good + 7 * HOUR);
+  const T = await openPage(P, OPENED), here = clock(good);
+  await T.go(ACCOUNTS);
+  assert.strictEqual(lineOf(T, 'Coastal Savings, Harbor Credit Union'), `Pepper last read it ${here} (gen.http) · through SimpleFIN`);
+  assert.ok(!T.text().includes('A bank needs you'), 'under eight hours is not red on Accounts');
+  assert.deepStrictEqual([T.footer(), await ids(P), (await freshness(P)).connectionsNeedingAttention], [['', 'Up to date', 'Refreshed 5 min ago'], [], []]);
+  assert.deepStrictEqual((await freshness(P)).banksNotRead, [{ bank: 'Coastal Savings, Harbor Credit Union', figuresFrom: iso(good), reason: 'gen.http' }]);
+
+  await T.go('#home');
+  await P.pull(good + 7 * HOUR + 50 * MINUTE, 'answers', sf);
+  P.at(good + 8 * HOUR + MINUTE); T.R.setNow(good + 8 * HOUR + MINUTE); T.minute(); await T.R.settle();
+  for (let i = 0; i < 6; i++) await new Promise(ok => setTimeout(ok, 4));
+  assert.deepStrictEqual(T.footer(), ['', 'Not up to date', '2 banks not read']);
+  assert.ok(T.text().includes(`Coastal Savings, Harbor Credit Union’s figures are from ${here}`), 'open Home page alerts at eight hours');
+  assert.ok(T.text().includes('Pepper asks again every two hours'), 'SimpleFIN alert uses SimpleFIN wording');
+  const mcpAlerts = (await P.tool('alerts')).alerts;
+  assert.deepStrictEqual(mcpAlerts.filter(a => /^(bank-unread-|stale-|connection-)/.test(a.id)).map(a => a.id), ['bank-unread-simplefin']);
+  assert.deepStrictEqual((await freshness(P)).connectionsNeedingAttention, ['Coastal Savings', 'Harbor Credit Union']);
+  await T.go(ACCOUNTS);
+  assert.ok(T.text().includes('A bank needs you'), 'red on Accounts at eight hours');
+
+  const acctsDoc = JSON.parse((await P.store.getDoc('profile/accounts')).text);
+  for (const a of acctsDoc.accounts) if (!a.addedOn) a.active = false;
+  await P.store.putDoc('profile/accounts', JSON.stringify(acctsDoc, null, 2) + '\n', {});
+  for (const h of [26, 50, 74]) await P.pull(good + h * HOUR, 'answers', sf);
+  P.at(good + 74 * HOUR + 15 * MINUTE);
+  const after3Days = (await P.tool('alerts')).alerts.filter(a => /^(bank-unread-|stale-|connection-)/.test(a.id)).map(a => a.id);
+  assert.deepStrictEqual(after3Days, ['bank-unread-simplefin'], 'no duplicate stale alert after two days');
+
+  const U = await openPage(P, Object.assign({ pressable: true }, OPENED));
+  t.mock.method(globalThis, 'setTimeout', (f, ms, ...a) => realTimeout(f, Math.min(ms || 0, 5), ...a));
+  await U.go(`${ACCOUNTS}/connections`);
+  const sheet = U.R.dom.getSel('#hub-insp-body');
+  await P.during('answers', async () => {
+    sheet.querySelectorAll('[data-cn-refresh]').find(b => b.dataset.cnRefresh === 'simplefin').emit('click');
+    for (let i = 0; i < 20 && (i < 3 || sheet.innerHTML.includes('Working…')); i++) { await U.R.settle(); await new Promise(ok => realTimeout(ok, 5)); }
+  }, sf);
+  assert.ok(sheet.innerHTML.includes('SimpleFIN answered with a problem'));
+
+  reply = ms => sfJson(200, { errlist: [], connections: [SF_COASTAL, SF_HARBOR], accounts: [sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1720, ms), sfAcct('S2', SF_HARBOR, 'Holiday Savings', 310, ms)] });
+  await P.pull(good + 77 * HOUR, 'answers', sf);
+  P.at(good + 77 * HOUR + MINUTE); U.R.setNow(good + 77 * HOUR + MINUTE); await U.ctx().reload(); await U.R.settle();
+  assert.ok(!sheet.innerHTML.includes('SimpleFIN answered with a problem'), 'old error message clears once read');
+  assert.deepStrictEqual([await ids(P), (await freshness(P)).banksNotRead, (await freshness(P)).connectionsNeedingAttention], [[], undefined, []]);
+});
+
+test('when only one SimpleFIN bank fails, only that bank is named, and con.auth does not duplicate its sign-in alert', async t => {
+  const P = await pepper(t), good = NOW - 10 * HOUR;
+  let reply = ms => sfJson(200, { errlist: [], connections: [SF_COASTAL, SF_HARBOR], accounts: [sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1713.4, ms), sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  const sf = sfServer(ms => reply(ms));
+  P.at(good);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(good), fetchImpl: sf, timeZone: TZ });
+  await P.pull(good, 'answers', sf);
+
+  reply = ms => sfJson(200, { errlist: [{ code: 'act.failed', msg: 'Could not read it', account_id: 'S1' }], connections: [SF_COASTAL, SF_HARBOR], accounts: [sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  await P.pull(good + 8 * HOUR, 'answers', sf);
+  P.at(good + 8 * HOUR + 5 * MINUTE);
+  const F = await freshness(P), A = await aboutBanks(P);
+  assert.deepStrictEqual([F.connectionsNeedingAttention, F.banksNotRead], [['Coastal Savings'], [{ bank: 'Coastal Savings', figuresFrom: iso(good), reason: 'act.failed' }]]);
+  assert.deepStrictEqual(A.map(a => [a.id, a.title]), [['bank-unread-simplefin', `Coastal Savings’s figures are from ${clock(good, TZ)} EST`]]);
+
+  reply = ms => sfJson(200, { errlist: [{ code: 'con.auth', msg: 'Sign in again', conn_id: 'C1' }], connections: [SF_COASTAL, SF_HARBOR], accounts: [sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  await P.pull(good + 10 * HOUR, 'answers', sf);
+  P.at(good + 10 * HOUR + 5 * MINUTE);
+  assert.deepStrictEqual(await ids(P), ['connection-Coastal Savings'], 'no duplicate bank-unread beside sign-in alert');
+});
+
+test('SimpleFIN failing from its first read says not read yet, and an older failing read with no readAt never invents a time', async t => {
+  const P = await pepper(t), start = NOW - 10 * HOUR;
+  const sf = sfServer(() => sfJson(500, {}));
+  P.at(start);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(start), fetchImpl: sf, timeZone: TZ });
+  await P.pull(start, 'answers', sf);
+  P.at(start + 8 * HOUR + MINUTE);
+  const T = await openPage(P, OPENED);
+  assert.ok(T.text().includes('Pepper hasn’t read all of SimpleFIN yet') && T.text().includes('can be missing'));
+  assert.deepStrictEqual((await freshness(P)).banksNotRead, [{ bank: 'SimpleFIN', figuresFrom: null, reason: 'gen.http' }]);
+
+  const Q = await pepper(t);
+  let reply = ms => sfJson(200, { errlist: [], connections: [SF_COASTAL], accounts: [sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1713.4, ms)] });
+  const qsf = sfServer(ms => reply(ms));
+  Q.at(start);
+  await SF.connect(Q.store, KEYS.secret, SETUP_TOKEN, { now: new Date(start), fetchImpl: qsf, timeZone: TZ });
+  await Q.pull(start, 'answers', qsf);
+  const legacy = JSON.parse(await Q.store.getBlob('simplefin/read'));
+  delete legacy.accounts.S1.readAt;
+  legacy.last = { at: iso(start + 2 * HOUR), ok: false, status: 500, errors: [{ code: 'gen.http', msg: 'SimpleFIN answered 500.' }] };
+  await Q.store.putBlob('simplefin/read', JSON.stringify(legacy));
+  reply = () => sfJson(500, {});
+  await Q.pull(start + 4 * HOUR, 'answers', qsf);
+  Q.at(start + 9 * HOUR);
+  const U = await openPage(Q, OPENED);
+  await U.go(ACCOUNTS);
+  assert.strictEqual(lineOf(U, 'Coastal Savings'), 'Pepper can’t say when it last read it (gen.http) · through SimpleFIN');
+  assert.deepStrictEqual((await freshness(Q)).banksNotRead, [{ bank: 'Coastal Savings', figuresFrom: null, reason: 'gen.http' }]);
+});
+
+test('SimpleFIN first-read HTTP 200 errors (gen.api, old errors, con.auth) set unread without a false no-accounts note and alert after eight hours', async t => {
+  const cases = [
+    ['gen.api', { errlist: [{ code: 'gen.api', msg: 'Upstream down' }], connections: [], accounts: [] }, 'SimpleFIN', 'gen.api', 'partial'],
+    ['old errors', { errors: ['Upstream down'], accounts: [] }, 'SimpleFIN', 'gen.api', 'partial'],
+    ['con.auth', { errlist: [{ code: 'con.auth', msg: 'Sign in again', conn_id: 'C1' }], connections: [SF_COASTAL], accounts: [] }, 'Coastal Savings', 'con.auth', 'login'],
+  ];
+  for (const [label, body, bank, code, state] of cases) {
+    const P = await pepper(t), start = NOW - 10 * HOUR;
+    const sf = sfServer(() => sfJson(200, body));
+    P.at(start);
+    await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(start), fetchImpl: sf, timeZone: TZ });
+    const r = await P.pull(start, 'answers', sf);
+    assert.ok(!r.summary.notes.some(n => /had no accounts/.test(n)), `${label}: no false no-accounts note`);
+    const conn = JSON.parse((await P.store.getDoc('imports/connections')).text).connections.find(c => c.id === 'simplefin');
+    assert.strictEqual(conn.state, state, label);
+    await P.pull(start + 7 * HOUR + 50 * MINUTE, 'answers', sf);
+    P.at(start + 8 * HOUR + MINUTE);
+    const F = await freshness(P);
+    assert.deepStrictEqual(F.banksNotRead, [{ bank, figuresFrom: null, reason: code }], label);
+    assert.deepStrictEqual(F.connectionsNeedingAttention, [bank], label);
+    assert.deepStrictEqual(await ids(P), ['bank-unread-simplefin'], label);
+  }
+});
+
+test('SimpleFIN first-read errors for a new bank still alert beside a healthy SimpleFIN bank or a Plaid-covered bank, and wait eight hours from the failure', async t => {
+  const P = await pepper(t), start = NOW - 50 * HOUR;
+  let reply = ms => sfJson(200, { errlist: [], connections: [SF_HARBOR], accounts: [sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  const sf = sfServer(ms => reply(ms));
+  P.at(start);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(start), fetchImpl: sf, timeZone: TZ });
+  await P.pull(start, 'answers', sf);
+
+  const failAt = start + 40 * HOUR;
+  reply = ms => sfJson(200, { errlist: [{ code: 'con.failed', msg: 'Bank unavailable', conn_id: 'C1' }], connections: [SF_HARBOR, SF_COASTAL], accounts: [sfAcct('S2', SF_HARBOR, 'Holiday Savings', 306.2, ms)] });
+  await P.pull(failAt, 'answers', sf);
+  P.at(failAt + 5 * MINUTE);
+  assert.deepStrictEqual([await ids(P), (await freshness(P)).banksNotRead], [[], [{ bank: 'Coastal Savings', figuresFrom: null, reason: 'con.failed' }]], 'not old at minute 5 despite 40h-old connection');
+  await P.pull(failAt + 7 * HOUR + 50 * MINUTE, 'answers', sf);
+  P.at(failAt + 8 * HOUR + MINUTE);
+  assert.deepStrictEqual([await ids(P), (await freshness(P)).connectionsNeedingAttention], [['bank-unread-simplefin'], ['Coastal Savings']]);
+
+  const Q = await pepper(t), qStart = NOW - 50 * HOUR;
+  const PLAID_DUP = { conn_id: 'C0', name: 'First Bank', org_url: 'https://firstbank.example' };
+  let qReply = ms => sfJson(200, { errlist: [], connections: [PLAID_DUP], accounts: [sfAcct('S0', PLAID_DUP, 'Everyday Checking', 3200, ms)] });
+  const qsf = sfServer(ms => qReply(ms));
+  Q.at(qStart);
+  await SF.connect(Q.store, KEYS.secret, SETUP_TOKEN, { now: new Date(qStart), fetchImpl: qsf, timeZone: TZ });
+  await Q.pull(qStart, 'answers', qsf);
+  const qFail = qStart + 40 * HOUR;
+  qReply = ms => sfJson(200, { errlist: [{ code: 'act.failed', msg: 'Could not read', account_id: 'S1', conn_id: 'C1' }], connections: [PLAID_DUP, SF_COASTAL], accounts: [sfAcct('S0', PLAID_DUP, 'Everyday Checking', 3200, ms), sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1713.4, qFail - 72 * HOUR)] });
+  await Q.pull(qFail, 'answers', qsf);
+  Q.at(qFail + 5 * MINUTE);
+  assert.deepStrictEqual([await ids(Q), (await freshness(Q)).connectionsNeedingAttention], [[], []], '3-day-old balance-date does not alert at minute 5');
+  await Q.pull(qFail + 7 * HOUR + 50 * MINUTE, 'answers', qsf);
+  Q.at(qFail + 8 * HOUR + MINUTE);
+  assert.deepStrictEqual([await ids(Q), (await freshness(Q)).connectionsNeedingAttention], [['bank-unread-simplefin'], ['Coastal Savings']]);
+
+  const R = await pepper(t), rStart = NOW - 50 * HOUR;
+  let rReply = () => sfJson(200, { errlist: [], connections: [], accounts: [] });
+  const rsf = sfServer(() => rReply());
+  R.at(rStart);
+  await SF.connect(R.store, KEYS.secret, SETUP_TOKEN, { now: new Date(rStart), fetchImpl: rsf, timeZone: TZ });
+  await R.pull(rStart, 'answers', rsf);
+  const rFail = rStart + 40 * HOUR;
+  rReply = () => sfJson(500, {});
+  await R.pull(rFail, 'answers', rsf);
+  R.at(rFail + 5 * MINUTE);
+  assert.deepStrictEqual(await ids(R), [], 'first 500 on an older empty SimpleFIN connection does not alert at minute 5');
+  await R.pull(rFail + 7 * HOUR + 50 * MINUTE, 'answers', rsf);
+  R.at(rFail + 8 * HOUR + MINUTE);
+  assert.deepStrictEqual(await ids(R), ['bank-unread-simplefin']);
+});
+
+test('SimpleFIN clears errSince across disconnect/reconnect and keeps the original clock when a never-read account switches error kind', async t => {
+  const P = await pepper(t), start = NOW - 60 * HOUR;
+  let reply = () => sfJson(500, {});
+  const sf = sfServer(() => reply());
+  P.at(start);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(start), fetchImpl: sf, timeZone: TZ });
+  await P.pull(start, 'answers', sf);
+  await SF.disconnect(P.store);
+  const back = start + 48 * HOUR;
+  P.at(back);
+  await SF.connect(P.store, KEYS.secret, SETUP_TOKEN, { now: new Date(back), fetchImpl: sf, timeZone: TZ });
+  await P.pull(back, 'answers', sf);
+  P.at(back + 5 * MINUTE);
+  assert.deepStrictEqual(await ids(P), [], 'stale errSince from before disconnect does not alert at minute 5');
+  await P.pull(back + 7 * HOUR + 50 * MINUTE, 'answers', sf);
+  P.at(back + 8 * HOUR + MINUTE);
+  assert.deepStrictEqual(await ids(P), ['bank-unread-simplefin']);
+
+  const Q = await pepper(t), qStart = NOW - 12 * HOUR;
+  let qReply = ms => sfJson(200, { errlist: [{ code: 'act.failed', msg: 'Could not read', account_id: 'S1', conn_id: 'C1' }], connections: [SF_COASTAL], accounts: [sfAcct('S1', SF_COASTAL, 'Rainy Day Savings', 1713.4, ms)] });
+  const qsf = sfServer(ms => qReply(ms));
+  Q.at(qStart);
+  await SF.connect(Q.store, KEYS.secret, SETUP_TOKEN, { now: new Date(qStart), fetchImpl: qsf, timeZone: TZ });
+  await Q.pull(qStart, 'answers', qsf);
+  qReply = () => sfJson(500, {});
+  await Q.pull(qStart + 6 * HOUR, 'answers', qsf);
+  await Q.pull(qStart + 7 * HOUR + 50 * MINUTE, 'answers', qsf);
+  Q.at(qStart + 8 * HOUR + 5 * MINUTE);
+  assert.deepStrictEqual(await ids(Q), ['bank-unread-simplefin'], 'switching from act.failed to HTTP 500 does not reset the 8-hour clock');
 });

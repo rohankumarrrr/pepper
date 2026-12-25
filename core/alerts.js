@@ -211,9 +211,11 @@ function bankAgeAlerts(connections, others, { today, now, timeZone, figures }) {
   const old = new Map((now ? O.unreadBanks(connections, { now, timeZone, figures: age }) : []).filter(b => b.old).map(b => [b.id, b]));
   for (const c of (connections || {}).connections || []) {
     const b = old.get(c.id), st = b ? null : connectionStale(c, today);
-    if (b ? b.inFiguresAge || (c.error && told.has(signInAlertId(b.bank))) : !st) continue;
-    out.push(Object.assign(b ? { id: `bank-unread-${b.id}`, title: b.title,
-      detail: `Pepper has tried to read ${b.bank}${b.since ? ' since then' : ''} and couldn’t (${b.code}), so its balances and transactions here can be ${b.never ? 'missing' : 'out of date'}. Retry it; if it still doesn’t answer, sign in to it again under Connections.` }
+    if (b ? b.inFiguresAge || (c.error && (b.banks || [b.bank]).every(name => told.has(signInAlertId(name)))) : !st) continue;
+    out.push(Object.assign(b && c.via === 'simplefin' ? { id: `bank-unread-${b.id}`, title: b.title,
+      detail: `Pepper has asked SimpleFIN for ${b.bank}${b.since ? ' since then' : ''} and got nothing it could use (${b.code}), so its balances and transactions here can be ${b.never ? 'missing' : 'out of date'}. Pepper asks again every two hours. If this goes on, Connections on the Accounts page says what SimpleFIN answered.` }
+      : b ? { id: `bank-unread-${b.id}`, title: b.title,
+        detail: `Pepper has tried to read ${b.bank}${b.since ? ' since then' : ''} and couldn’t (${b.code}), so its balances and transactions here can be ${b.never ? 'missing' : 'out of date'}. Retry it; if it still doesn’t answer, sign in to it again under Connections.` }
       : { id: `conn-stale-${c.id}-${st.since}`, title: `${c.institution || 'A bank'} hasn’t sent new data since ${label(st.since)}`,
         detail: `That’s ${st.days} days, so something is wrong with the connection${c.state === 'error' && c.error ? ` (${c.error})` : ''}. Retry it; if it still doesn’t update, sign in to it again under Connections.` },
     { group: 'data', level: 'warn', due: null, actions: [{ label: 'Retry', act: `retry:${c.id}` }, { label: 'Connections', act: 'go:accounts/connections' }] }));
@@ -222,7 +224,8 @@ function bankAgeAlerts(connections, others, { today, now, timeZone, figures }) {
 }
 function dataAlerts(ctx) {
   const out = [], today = ctx.today, latest = latestBalances(ctx.balances || []);
-  const stale = (ctx.accounts || []).filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card') && latest[a.id] && days(latest[a.id].date, today) > 2);
+  const unread = new Set((ctx.now ? O.unreadBanks(ctx.connections, ctx) : []).filter(b => b.old).flatMap(b => b.accounts));
+  const stale = (ctx.accounts || []).filter(a => a.active !== false && !unread.has(a.id) && (a.bucket === 'cash' || a.bucket === 'card') && latest[a.id] && days(latest[a.id].date, today) > 2);
   if (stale.length) {
     const oldest = stale.map(a => latest[a.id].date).sort()[0];
     out.push({ id: `stale-${oldest}`, group: 'data', level: 'warn', due: null, title: `Some balances are from ${label(oldest)}`, detail: `${stale.map(a => a.name).join(', ')}. ${staleWhy(stale, ctx.connections)}` });

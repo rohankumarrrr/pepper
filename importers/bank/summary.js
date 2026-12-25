@@ -291,15 +291,38 @@ function summarize(input) {
     const t = n.last_transactions_update ? new Date(n.last_transactions_update) : null;
     if (t && !isNaN(t)) syncedOn[n.institution_id || n.institution_name] = localDay(t);
   }
+  const latestStored = {}, storedBy = {};
+  for (const r of input.storedBalances || []) {
+    const d = String(r.date || '').slice(0, 10);
+    if (!r.account || !d || d > today) continue;
+    const v = round2(+r.balance || 0), active = r.active !== false && r.active !== 'false';
+    (storedBy[r.account] = storedBy[r.account] || {})[d] = { v, active };
+    if (!latestStored[r.account] || d >= latestStored[r.account].date) latestStored[r.account] = { date: d, v, active };
+  }
+  const storedClosedOn = (id, d) => {
+    const by = storedBy[id];
+    if (!by) return false;
+    const prevD = Object.keys(by).filter(x => x <= d).sort().pop();
+    return !!prevD && !by[prevD].active;
+  };
   const balances = [], skipped = [];
   for (const c of accounts) {
     const L = M.byAccount[c.account_id];
     if (!L) continue;
     const changed = lastReading[c.account_id] || (c.latest_balance_update ? String(c.latest_balance_update).slice(0, 10) : null);
     const synced = !c.removed && L.active !== false && syncedOn[c.institution_id || c.institution_name];
-    const asOf = changed && synced && synced > changed && synced <= today ? synced : changed;
+    let asOf = changed && synced && synced > changed && synced <= today ? synced : changed;
     if (!asOf) { skipped.push(L.id); continue; }
-    balances.push({ account: L.id, bucket: L.bucket, balance: toLedgerBalance(c, c.current_balance), asOf, active: L.active !== false });
+    const bal = toLedgerBalance(c, c.current_balance), prev = latestStored[L.id];
+    if (L.active === false && asOf !== today && prev) {
+      if (!prev.active) continue;
+      asOf = today;
+    } else if (L.active !== false && prev && !prev.active) {
+      asOf = today;
+    } else if (L.active !== false && asOf < today && storedClosedOn(L.id, asOf)) {
+      asOf = prev && prev.active && prev.v === bal ? prev.date : today;
+    }
+    balances.push({ account: L.id, bucket: L.bucket, balance: bal, asOf, active: L.active !== false });
   }
 
   const series = {}, bucketOf = {};
@@ -311,19 +334,59 @@ function summarize(input) {
   }
   const noHistory = balances.filter(b => b.active && !series[b.account]).map(b => b.account);
   for (const b of balances) if (noHistory.includes(b.account)) { series[b.account] = { [b.asOf]: b.balance }; bucketOf[b.account] = b.bucket; }
-  const ids = Object.keys(series);
-  const firstOf = id => Object.keys(series[id]).sort()[0];
-  const multi = ids.filter(id => Object.keys(series[id]).length > 1);
-  const nwStart = (multi.length ? multi : ids).map(firstOf).sort().pop() || null;
+  const nwSeries = {}, nwBucket = Object.assign({}, bucketOf), ledgerById = Object.fromEntries(ledgerAccounts.map(L => [L.id, L]));
+  for (const r of input.storedBalances || []) {
+    const d = String(r.date || '').slice(0, 10);
+    if (!r.account || !d || d > today) continue;
+    nwBucket[r.account] = (ledgerById[r.account] && ledgerById[r.account].bucket) || r.bucket;
+    (nwSeries[r.account] = nwSeries[r.account] || {})[d] = { v: round2(+r.balance || 0), active: r.active !== false && r.active !== 'false' };
+  }
+  for (const [id, by] of Object.entries(series)) {
+    for (const [d, v] of Object.entries(by)) {
+      if (d > today || (d < today && storedClosedOn(id, d))) continue;
+      (nwSeries[id] = nwSeries[id] || {})[d] = { v, active: true };
+    }
+  }
+  for (const b of balances) if (b.asOf <= today) {
+    if (!nwBucket[b.account]) nwBucket[b.account] = b.bucket;
+    (nwSeries[b.account] = nwSeries[b.account] || {})[b.asOf] = { v: b.balance, active: b.active };
+  }
+  const liveIds = new Set(Object.keys(series).filter(id => nwSeries[id]));
+  const ids = Object.keys(nwSeries), liveList = [...liveIds];
+  const firstOf = (map, id) => Object.keys(map[id]).sort()[0];
+  const endsClosed = new Set(ids.filter(id => { const ds = Object.keys(nwSeries[id]).sort(); return ds.length && !nwSeries[id][ds[ds.length - 1]].active; }));
+  const lastActiveOf = {};
+  for (const id of ids) lastActiveOf[id] = Object.keys(nwSeries[id]).filter(d => nwSeries[id][d].active).sort().pop() || null;
+  if ((input.droppedAccounts || []).length) {
+    const D = matchAccounts(input.droppedAccounts, ledgerAccounts).byAccount;
+    for (const d of input.droppedAccounts) {
+      const L = D[d.account_id];
+      if (L && !liveIds.has(L.id) && nwSeries[L.id] && lastActiveOf[L.id] && d.until) lastActiveOf[L.id] = d.until;
+    }
+  }
+  const seriesDays = id => Object.keys(series[id] || {}).filter(d => d <= today).sort();
+  const liveSeries = liveList.filter(id => seriesDays(id).length > 0);
+  const multi = liveSeries.filter(id => seriesDays(id).length > 1);
+  const initialStart = (multi.length ? multi : liveSeries).map(id => seriesDays(id)[0]).sort().pop() || null;
+  const earliestBal = ids.map(id => firstOf(nwSeries, id)).filter(Boolean).sort()[0] || null;
+  const storedNwStart = earliestBal ? (input.storedNetWorth || []).filter(r => r.source === 'Banks').map(r => String(r.date || '').slice(0, 10)).filter(d => d >= earliestBal && d <= today).sort()[0] || null : null;
+  const nonBanks = new Set((input.storedNetWorth || []).filter(r => r.source && r.source !== 'Banks').map(r => String(r.date || '').slice(0, 10)));
+  const lastNonBanks = [...nonBanks].filter(d => d < today).sort().pop() || null;
+  const nwStart = storedNwStart || (initialStart && lastNonBanks && initialStart <= lastNonBanks ? dstr(dnum(lastNonBanks) + 1) : initialStart);
   const netWorth = [];
   if (nwStart) {
     const last = {};
-    for (const id of ids) { const ds = Object.keys(series[id]).sort(); last[id] = series[id][ds.filter(d => d <= nwStart).pop() || ds[0]]; }
+    for (const id of ids) {
+      const ds = Object.keys(nwSeries[id]).filter(d => d <= nwStart).sort();
+      last[id] = ds.length ? nwSeries[id][ds[ds.length - 1]] : null;
+    }
     for (let n = dnum(nwStart); n <= dnum(today); n++) {
       const d = dstr(n);
-      for (const id of ids) if (series[id][d] != null) last[id] = series[id][d];
-      const part = bks => round2(ids.filter(id => bks.includes(bucketOf[id])).reduce((a, id) => a + last[id], 0));
-      netWorth.push({ date: d, netWorth: round2(ids.reduce((a, id) => a + last[id], 0)),
+      for (const id of ids) if (nwSeries[id][d] != null) last[id] = nwSeries[id][d];
+      if (d < today && nonBanks.has(d)) continue;
+      const on = ids.filter(id => last[id] && last[id].active && (liveIds.has(id) || endsClosed.has(id) || (d < today && lastActiveOf[id] && d <= lastActiveOf[id])));
+      const part = bks => round2(on.filter(id => bks.includes(nwBucket[id])).reduce((a, id) => a + last[id].v, 0));
+      netWorth.push({ date: d, netWorth: round2(on.reduce((a, id) => a + last[id].v, 0)),
         cash: part(['cash', 'card']), brokerage: part(['brokerage']), retirement: part(['roth', 'k401', 'ira']), loans: part(['loan']) });
     }
   }
@@ -422,7 +485,7 @@ function summarize(input) {
   if (M.missing.length) notes.push(`Open accounts that no connection has: ${M.missing.join(', ')}.`);
   if (M.ambiguous.length) notes.push(`Accounts that match more than one bank account: ${M.ambiguous.join(', ')}.`);
   if (skipped.length) notes.push(`No balance date for ${skipped.join(', ')}, so its balance wasn't updated.`);
-  if (noHistory.length) notes.push(`No balance history yet for ${noHistory.join(', ')}, so net worth holds each at its latest balance.`);
+  if (noHistory.length) notes.push(`No balance history yet for ${noHistory.join(', ')}, so net worth counts each from its latest balance date.`);
   for (const c of conn.filter(c => c.needsAttention)) notes.push(`The connection to ${c.institution} needs attention (${c.status || 'error'}); its data may be stale.`);
   for (const t of input.pendingWithTransfers || []) {
     if (!t.pending || !t.internal_transfer || t.plaid_deleted || !spendAccount(t.account_id)) continue;
@@ -506,6 +569,9 @@ function summaryInput(o, g, read) {
     lastDeposits: (read('budgets/local/deposits.json') || {}).deposits || [],
     lastNotInBalances: (last.coverage && last.coverage.notInBalances) || null,
     lastAsOf: last.asOf || null,
+    storedBalances: o.storedBalances || null,
+    storedNetWorth: o.storedNetWorth || null,
+    droppedAccounts: o.droppedAccounts || null,
   };
 }
 

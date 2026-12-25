@@ -111,10 +111,15 @@ function connectionsDoc({ st, items, led, now, simplefin }) {
   const sf = [];
   if (simplefin) {
     const R = simplefin.read, last = R.last || null, errs = (last && last.errors) || [], banks = simplefin.banks;
-    const state = !last ? 'new' : signsIn(last, errs) ? 'login' : !last.ok ? 'error' : errs.some(e => /^(act|con)\./.test(e.code)) ? 'partial' : 'ok';
+    const state = !last ? 'new' : signsIn(last, errs) ? 'login' : !last.ok ? 'error' : errs.length ? 'partial' : 'ok';
     const accounts = Object.entries(st.items || {}).filter(([, s]) => s.via === 'simplefin').flatMap(([id]) => mine(id));
+    let unread = null;
+    if (simplefin.unread) {
+      const { pids, ...rest } = simplefin.unread;
+      unread = Object.assign({}, rest, { accounts: (pids || []).map(pid => acct(pid)).filter(Boolean).map(a => a.id) });
+    }
     sf.push({ id: 'simplefin', via: 'simplefin', institution: banks.length ? banks.join(', ') : 'SimpleFIN', accounts,
-      bankAt: Object.values(R.accounts || {}).map(a => a.balanceAt).filter(Boolean).sort().pop() || null, checkedAt: last ? last.at : null, state,
+      bankAt: Object.values(R.accounts || {}).map(a => a.balanceAt).filter(Boolean).sort().pop() || null, checkedAt: last ? last.at : null, unread, state,
       error: state === 'login' || state === 'error' ? (errs[0] || {}).code || 'error' : null, problems: errs.map(e => e.msg).concat(simplefin.notes) });
   }
   return { at: (now || new Date()).toISOString(), connections: plaid.concat(sf) };

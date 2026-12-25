@@ -319,8 +319,9 @@ const OLD_AFTER_MS = 2 * 3600e3;
 const clockTime = (iso, timeZone) => new Date(iso).toLocaleString('en-US', Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, timeZone ? { timeZone, timeZoneName: 'short' } : {})).replace(/\u202f/g, ' ');
 function unreadBanks(connections, { now, timeZone, figures }) {
   return ((connections || {}).connections || []).filter(c => c.unread).map(c => {
-    const { since, from, never, code } = c.unread, bank = c.institution || 'A bank';
-    return { id: c.id, bank, since, code, never: !!never, old: now - Date.parse(since || from) >= OLD_AFTER_MS, inFiguresAge: !!figures && !!since && since >= figures.since,
+    const { since, from, never, code, oldAfter, accounts } = c.unread, bank = c.unread.bank || c.institution || 'A bank';
+    return { id: c.id, bank, banks: c.unread.banks || [bank], since, code, never: !!never, old: now - Date.parse(since || from) >= (oldAfter || OLD_AFTER_MS),
+      accounts: accounts || (c.accounts || []).map(a => a.id), inFiguresAge: !!figures && !!since && since >= figures.since,
       lastRead: since ? `Pepper last read it ${clockTime(since, timeZone)}` : never ? 'Pepper hasn’t read all of it yet' : 'Pepper can’t say when it last read it',
       title: since ? `${bank}’s figures are from ${clockTime(since, timeZone)}` : never ? `Pepper hasn’t read all of ${bank} yet` : `${bank}’s figures may be old` };
   });

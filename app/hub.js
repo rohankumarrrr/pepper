@@ -345,11 +345,12 @@ function syncNote() {
   const at = refreshedAt(), when = at ? agoLabel(at) : null;
   $$('[data-refreshed]').forEach(e => { e.textContent = at ? timeLabel(at) : '…'; });
   if (!n) return;
+  const refusedCount = refused.reduce((a, b) => a + (b.banks || [b.bank]).length, 0);
   n.textContent = behind ? `Trying again · as of ${agoLabel(S.syncedAt)}` : S.pulling ? 'Checking your banks…'
     : old ? `As of ${agoLabel(age.since)}`
     : doubt ? (doubt === 'asking' ? 'Checking when your banks were last read…' : `Can’t check now${when ? ` · as of ${when}` : ''}`)
     : S.pullError ? (sync ? (when ? `As of ${when}` : never) : 'Refresh failed')
-    : notRead ? (refused.length > 1 ? `${refused.length} banks not read` : `${refused[0].bank} ${refused[0].since ? `as of ${agoLabel(refused[0].since)}` : 'not read'}`)
+    : notRead ? (refusedCount > 1 ? `${refusedCount} banks not read` : `${refused[0].bank} ${refused[0].since ? `as of ${agoLabel(refused[0].since)}` : 'not read'}`)
     : when ? `Refreshed ${when}` : never;
   n.title = behind ? behind + t : old ? old + t : unknown ? unknown + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : notRead + t;
   if (st) st.title = sync ? n.title : '';

@@ -26,6 +26,7 @@ const slug = s => s.toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, 
 
 function specOf(a, institution, bankAccounts, matchAccounts) {
   const spec = { institution, type: a.account_type, ...(a.subtype ? { subtype: a.subtype } : {}), ...(a.mask ? { mask: a.mask } : {}) };
+  if (a.source === 'simplefin') return Object.assign(spec, { id: a.account_id });
   const alone = s => { const M = matchAccounts(bankAccounts, [{ id: 'x', bank: s }]); return !!M.byAccount[a.account_id]; };
   if (alone(spec)) return spec;
   if (a.name) spec.name = a.name;
@@ -60,6 +61,7 @@ function keepAccounts({ st, ledger, matchAccounts, today }) {
   }
   for (const a of bank) {
     const L = byAccount[a.account_id];
+    if (L && a.source === 'simplefin' && L.addedOn && L.bank && !L.bank.id) { L.bank = Object.assign({}, L.bank, { id: a.account_id }); changed = true; }
     if (!L || a.removed || L.active !== false || !L.closedBy || L.closedBy !== 'disconnect') continue;
     L.active = true; delete L.closedBy; changed = true;
   }

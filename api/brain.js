@@ -182,7 +182,7 @@ async function pull(ctx) {
   const answered = sfr.read && !sfr.read.gone && !(sfr.asked && !(sfr.read.last || {}).ok);
   const them = items.length === 1 ? items[0].institution || 'your bank' : `any of your ${answered ? 'Plaid ' : ''}banks`;
   const unread = items.length && items.every(i => refused.some(e => e.item === i.item_id)) ? `Pepper couldn’t read ${them} (${codes})` : null;
-  const sf = SF.withSimplefin(synced.store, sfr.read, today), st = sf.st;
+  const sf = SF.withSimplefin(synced.store, sfr.read, today, ctx.timeZone), st = sf.st;
   if (!Object.keys(st.accounts).length) {
     const why = synced.errors.map(e => e.message).filter(Boolean)[0];
     throw Object.assign(new Error(why ? `Plaid couldn't read your bank yet: ${why}` : 'Your bank hasn\'t sent anything yet. Pepper tries again in a few minutes.'), { code: 'empty_store' });
@@ -204,7 +204,7 @@ async function pull(ctx) {
     if (kept.changed) { accountsNow = JSON.stringify(Object.assign({}, accountsDoc, { accounts: ledgerAccounts }), null, 2) + '\n'; co.F.writeAtomic('profile/accounts.json', accountsNow); }
     const b = BUILD.build({ st, today, catMap, overrides: (read('budgets/txn-overrides.json') || {}).overrides || {}, ledgerAccounts,
       billList: read('budgets/bill-list.json'), programs: (read('profile/local/rewards.json') || {}).programs, expenses: await API.expenseList(co.F), matchAccounts: SUM.matchAccounts });
-    const input = BUILD.finishInput(SUM.summaryInput({ today, timeZone: ctx.timeZone }, b.g, read), b, ledgerAccounts, SUM.matchAccounts);
+    const input = BUILD.finishInput(SUM.summaryInput({ today, timeZone: ctx.timeZone, storedBalances: await co.F.series('balances'), storedNetWorth: await co.F.series('netWorth'), droppedAccounts: sf.dropped }, b.g, read), b, ledgerAccounts, SUM.matchAccounts);
     summary = SUM.summarize(input);
     extra = summary._accounts; delete summary._accounts;
     summary.bills = b.bills; summary.billSuggest = b.billSuggest;
@@ -222,7 +222,7 @@ async function pull(ctx) {
 
     keepLocal('review', b.review);
     const led = SUM.matchAccounts(b.g.accounts, ledgerAccounts).byAccount;
-    keepLocal('connections', CN.connectionsDoc({ st, items, led, now, simplefin: sfOn ? { read: sfr.read, banks: sf.banks, notes: sf.notes } : null }));
+    keepLocal('connections', CN.connectionsDoc({ st, items, led, now, simplefin: sfOn ? { read: sfr.read, banks: sf.banks, notes: sf.notes, unread: sf.unread } : null }));
     keepLocal('rewards', RW.rowsDoc({ rows: b.rows, from: RW.addDays(today, -RW.KEEP_DAYS), cardOf: b.cardOf }));
 
     const lopts = { logoDev: !!ctx.logoDev, found: parse(await store.getBlob(K.logoFound), {}) || {} };

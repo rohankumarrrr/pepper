@@ -177,7 +177,7 @@ test('when SimpleFIN’s access can’t be opened, Pepper says so everywhere and
     assert.deepStrictEqual((await P.tool('overview')).freshness.connectionsNeedingAttention, ['Coastal Savings'], how);
     const T = await openPage(P, OPENED);
     await T.go('#networth/accounts');
-    assert.match(T.text(), /Coastal Savings Needs you to sign in again · through SimpleFIN/, how);
+    assert.match(T.text(), /Coastal Savings Needs you to sign in again\. Pepper last read it .+ · through SimpleFIN/, how);
     assert.match(await P.during('answers', () => T.R.ctx.ConnectionsCard.refresh('simplefin', 'Coastal Savings'), sf), /^Pepper can't open the SimpleFIN access it saved, so it stopped asking\./, how);
     const again = await P.during('answers', () => P.brain.simplefin({ token: SETUP_TOKEN }), sf);
     assert.strictEqual(again.message, 'SimpleFIN is connected. Pepper reads Coastal Savings through it now.', how);
