@@ -14,6 +14,7 @@ class FakePlaid {
     if (it.login) throw refuse('ITEM_LOGIN_REQUIRED', 'the login details of this item have changed');
     return it;
   }
+  updatedAt() { return '2026-06-15T10:00:00Z'; }
   publicToken(bank) { return `public-sandbox-${bank}`; }
   id(it, x) { return `${it.id}:${x}`; }
   rows(it) { return this.banks[it.bank].transactions || []; }
@@ -28,7 +29,7 @@ class FakePlaid {
     if (path === '/item/get') {
       const it = this.items.get(b.access_token), B = this.banks[it.bank];
       if (it.removed) throw refuse('INVALID_ACCESS_TOKEN');
-      return { item: { products: B.products || ['transactions', 'liabilities'], available_products: [], consented_products: [], error: it.login ? { error_code: 'ITEM_LOGIN_REQUIRED' } : null }, status: { transactions: { last_successful_update: '2026-06-15T10:00:00Z' } } };
+      return { item: { products: B.products || ['transactions', 'liabilities'], available_products: [], consented_products: [], error: it.login ? { error_code: 'ITEM_LOGIN_REQUIRED' } : null }, status: { transactions: { last_successful_update: this.updatedAt() } } };
     }
     const it = this.item(b.access_token), B = this.banks[it.bank];
     if (path === '/accounts/get') return { accounts: B.accounts.map(a => ({ account_id: this.id(it, a.id), name: a.name, official_name: a.official || null, mask: a.mask || null, type: a.type, subtype: a.subtype, balances: { current: a.balance, available: a.available == null ? null : a.available, limit: a.limit || null } })) };

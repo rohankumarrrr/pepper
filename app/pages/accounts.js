@@ -1,7 +1,7 @@
 (function () {
 'use strict';
 const U = window.UI, SR = window.Search, { esc } = U;
-const UIS = { range: '6m', msg: {}, busy: {}, readMsg: null, replace: false, confirm: null };
+const UIS = { range: '6m', msg: {}, saidUnread: {}, busy: {}, readMsg: null, replace: false, confirm: null };
 const RANGES = [['3m', '3M', 91], ['6m', '6M', 183], ['1y', '1Y', 365], ['all', 'All', Infinity]];
 const BRANCH_HUES = ['var(--good)', 'var(--c-restaurants)', 'var(--warn)', 'var(--info)'];
 const GROUPS = [
@@ -233,9 +233,16 @@ function openReadings(ctx) {
   }));
 }
 
+const unreadOf = c => window.Overview.unreadBanks({ connections: [c] }, { now: Date.now() })[0];
+function messageOf(c) {
+  if (UIS.saidUnread[c.id] && !unreadOf(c)) UIS.msg[c.id] = UIS.saidUnread[c.id] = null;
+  return UIS.msg[c.id];
+}
 function connState(c, today) {
   const ago = window.ConnectionsCard ? window.ConnectionsCard.ago(c.bankAt) : null, st = window.Alerts && window.Alerts.connectionStale(c, today);
-  if (c.state === 'login') return ['Needs you to sign in again', 'bad'];
+  const unread = unreadOf(c);
+  if (c.state === 'login') return [`Needs you to sign in again${unread ? `. ${unread.lastRead}` : ''}`, 'bad'];
+  if (unread) return [`${unread.lastRead} (${unread.code})`, unread.old ? 'bad' : ''];
   if (st) return [`No new data since ${U.dateLabel(st.since)}, ${st.days} days: retry it`, 'warn'];
   if (c.state === 'error') return [`Not updating (${c.error || 'error'})`, 'bad'];
   if (c.state === 'new') return ['Connected; its first read is on its way', ''];
@@ -243,7 +250,7 @@ function connState(c, today) {
 }
 function statusLine(ctx) {
   const S = ctx.S, li = S.lastImport || {}, cov = li.coverage || {}, conns = (S.connections || {}).connections || [];
-  const bad = conns.some(c => c.state === 'login' || c.state === 'error') || (cov.connections || []).some(c => c.needsAttention);
+  const bad = conns.some(c => c.state === 'login' || c.state === 'error' || (unreadOf(c) || {}).old) || (cov.connections || []).some(c => c.needsAttention);
   const bits = [conns.length ? `${conns.length} connection${conns.length === 1 ? '' : 's'}` : 'No banks connected'];
   if (cov.transactionsThrough) bits.push(`transactions through ${U.dateLabel(cov.transactionsThrough)}`);
   const refreshed = ctx.refreshed();
@@ -255,8 +262,8 @@ function connectionsHTML(ctx, compact) {
   const accts = list => list.map(a => { const b = B.bal[a.id]; return U.row({ name: esc(a.name), amt: b ? U.money(+b.balance, 2) : '—' }); }).join('');
   const tokenForm = id => `<form class="ac-sf" data-sf-form="${esc(id)}"><label class="lbl" for="ac-sf">New SimpleFIN setup token</label><div class="ac-sf-row"><input class="field" id="ac-sf" type="password" autocomplete="off" spellcheck="false" autocapitalize="off"><button type="submit" class="btn out sm">Connect</button></div></form>`;
   const conn = c => {
-    const id = esc(c.id), sf = c.via === 'simplefin', off = UIS.busy[c.id] ? ' disabled' : '', [line, tone] = connState(c, ctx.today), asking = UIS.confirm === c.id;
-    const acts = [c.state === 'login' && !sf ? `<button type="button" class="btn pri sm" data-cn-login="${id}"${off}>Sign in again</button>` : '',
+    const id = esc(c.id), sf = c.via === 'simplefin', off = UIS.busy[c.id] ? ' disabled' : '', [line, tone] = connState(c, ctx.today), asking = UIS.confirm === c.id, msg = messageOf(c);
+    const acts = [(c.state === 'login' || (unreadOf(c) || {}).old) && !sf ? `<button type="button" class="btn pri sm" data-cn-login="${id}"${off}>Sign in again</button>` : '',
       `<button type="button" class="btn sm" data-cn-refresh="${id}"${off}${off ? ' aria-busy="true"' : ''}>${off ? 'Working…' : 'Refresh'}</button>`,
       sf && !compact ? `<button type="button" class="btn txt sm" data-sf-replace aria-expanded="${!!UIS.replace}"${off}>Replace token</button>` : '',
       !compact && !asking ? `<button type="button" class="btn txt sm" data-cn-drop="${id}"${off}>Disconnect</button>` : ''].join('');
@@ -264,7 +271,7 @@ function connectionsHTML(ctx, compact) {
       ${demo ? '' : `<div class="ac-acts">${acts}</div>`}${!compact && (c.accounts || []).length ? accts(c.accounts) : ''}
       ${c.arriving ? '<p class="sub wrap">Older transactions are still arriving.</p>' : ''}${(c.problems || []).map(p => `<p class="sub wrap warn">${esc(p)}</p>`).join('')}
       ${asking ? `<p class="sub wrap">Disconnect ${esc(c.institution || 'it')}? Pepper deletes its access and stops counting its accounts. What it already sent stays in your history.</p><div class="ac-acts"><button type="button" class="btn dng sm" data-cn-drop-yes="${id}">Disconnect</button><button type="button" class="btn txt sm" data-cn-keep>Keep it</button></div>` : ''}
-      ${sf && UIS.replace && !compact ? tokenForm(c.id) : ''}${UIS.msg[c.id] ? `<p class="ac-msg" role="status">${esc(UIS.msg[c.id])}</p>` : ''}</section>`;
+      ${sf && UIS.replace && !compact ? tokenForm(c.id) : ''}${msg ? `<p class="ac-msg" role="status">${esc(msg)}</p>` : ''}</section>`;
   };
   const loose = S.accounts.accounts.filter(a => a.active !== false && !conns.some(c => (c.accounts || []).some(x => x.id === a.id)));
   return `${conns.map(conn).join('')}
@@ -274,7 +281,14 @@ function connectionsHTML(ctx, compact) {
 }
 function wireConnections(root, ctx, redraw) {
   const doc = ctx.S.connections || {}, name = id => (((doc.connections || []).find(c => c.id === id) || {}).institution) || 'the bank';
-  const run = async (id, job) => { UIS.busy[id] = true; UIS.msg[id] = null; redraw(); UIS.msg[id] = await job(); UIS.busy[id] = false; try { await ctx.checkSetup(); await ctx.reload(); } catch (e) { UIS.msg[id] = e.message; } redraw(); };
+  const isUnread = id => ((ctx.S.connections || {}).connections || []).some(c => c.id === id && unreadOf(c));
+  const run = async (id, job) => {
+    UIS.busy[id] = true; UIS.msg[id] = UIS.saidUnread[id] = null; redraw();
+    UIS.msg[id] = await job(); UIS.busy[id] = false;
+    try { await ctx.checkSetup(); await ctx.reload(); } catch (e) { UIS.msg[id] = e.message; }
+    UIS.saidUnread[id] = isUnread(id);
+    redraw();
+  };
   root.querySelectorAll('[data-cn-refresh]').forEach(b => b.addEventListener('click', () => run(b.dataset.cnRefresh, () => window.ConnectionsCard.refresh(b.dataset.cnRefresh, name(b.dataset.cnRefresh)))));
   root.querySelectorAll('[data-cn-login]').forEach(b => b.addEventListener('click', () => run(b.dataset.cnLogin, () => window.ConnectionsCard.link({ id: b.dataset.cnLogin }))));
   root.querySelectorAll('[data-cn-drop]').forEach(b => b.addEventListener('click', () => { UIS.confirm = b.dataset.cnDrop; redraw(); }));

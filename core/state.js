@@ -538,7 +538,7 @@ function alerts(S, live) {
   const O = M && key && M.shared.options[key];
   return AL.alerts({
     today: S.today, statements: li.statements, balances: S.balances, accounts: S.accounts.accounts, coverage: li.coverage, notes: li.notes,
-    pullError: live.pullError, daily: S.daily, transactions: S.transactions, events: S.events, path: S.path, A: live.A, bills: S.bills, expenses: S.expenses,
+    now: live.now, figures: live.figures, pullError: live.pullError, daily: S.daily, transactions: S.transactions, events: S.events, path: S.path, A: live.A, bills: S.bills, expenses: S.expenses,
     tax: year ? { year, inputs: S.tax[year].inputs, result: live.taxResult(year), deposits: S.deposits, taxPayments: S.taxPayments } : null,
     plan: O ? { name: O.name, start: O.start, iraAnnual: +M.shared.global.iraAnnual || 0, ira: iraRoutes(S, live, M, M.sims[key]), k401Annual: +O.k401Annual || 0, health: O.health || null } : null,
     cashflow: flowAlerts(S, live.flowModel), broken: brokenSimulations(S, live.flowModel), connections: S.connections, rewards: live.rewards(),
@@ -595,7 +595,7 @@ function build(data, opt) {
   }
   function alertsNow() {
     const bs = budgetSummary();
-    return alerts(S, { A: bs && bs.A, pullError: null, taxResult, flowModel: flowModelOnce, rewards: rewardsOnce });
+    return alerts(S, { A: bs && bs.A, now: Date.now(), pullError: null, taxResult, flowModel: flowModelOnce, rewards: rewardsOnce });
   }
 
   return {

@@ -58,9 +58,9 @@ function statusNow() {
   if (!/^(saved|ready)$/.test(s)) return said;
   return failed ? [failed.failed] : left.length ? ['saving'] : loads ? ['loading'] : [s, text];
 }
-function setStatus(s, text) {
+function setStatus(s, text, stillTrue) {
   if (s === 'saving') changes++;
-  said = [s, text];
+  said = [s, text, stillTrue];
   showStatus();
 }
 function showStatus() {
@@ -285,6 +285,7 @@ function figures() {
   if (!age || !age.old || S.figuresOld || Date.now() - heardAt < HEARD_MS) return age;
   return Object.assign({}, age, { old: false, unsure: true, detail: age.failing ? age.detail : null });
 }
+const oldBanks = () => (S.needs ? [] : window.Overview.unreadBanks(S.connections, { now: Date.now() }).filter(b => b.old));
 const unsure = () => heardAt === null || !!(figures() || {}).unsure;
 async function askServer(how) {
   const stop = new AbortController(), t = setTimeout(() => stop.abort(), ANSWER_MS);
@@ -294,7 +295,7 @@ async function askServer(how) {
     if (!r.ok) throw new Error(`Pepper's last pull: ${r.status}`);
     heard(); hearPulls(o.pulls); setNeeds(o.needs || null);
   } catch (e) { unanswered = true; checkSignIn(); }
-  finally { clearTimeout(t); asking--; syncNote(); }
+  finally { clearTimeout(t); asking--; syncNote(); if (timePassed()) catchUpSoon(0); }
 }
 const autoPull = () => askServer({ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' });
 function askAgain() {
@@ -327,16 +328,18 @@ function syncNote() {
   const age = figures(), old = age && age.old ? `${age.title}. ${age.detail} ` : '', doubt = !unsure() ? '' : unanswered ? 'unknown' : 'asking';
   const unknown = doubt === 'unknown' ? 'Pepper couldn’t find out when it last read your banks, so these figures may be old. It keeps trying. ' : '';
   showOld(age);
+  const refused = old ? [] : oldBanks(), notRead = refused.map(b => `${b.title}. `).join('');
   const li = S.lastImport, checked = S.checkedAt && (!li || !li.importedAt || S.checkedAt > Date.parse(li.importedAt)) ? new Date(S.checkedAt).toISOString() : null;
   const never = S.needs ? 'No banks connected yet' : 'Not refreshed yet';
   const t = li && li.importedAt ? `Last new data ${timeLabel(li.importedAt)}${checked ? `; checked your banks ${timeLabel(checked)}` : ''}${li.coverage && li.coverage.transactionsThrough ? `; transactions through ${dateLabel(li.coverage.transactionsThrough)}` : ''}. Pepper checks when you open it and every 30 minutes, reading what Plaid last fetched from your banks; Refresh asks them for anything newer.` : never;
   const behind = S.behind ? `Pepper couldn’t load its latest changes (${S.behind.replace(/\.$/, '')}). It keeps trying. ` : '';
-  $$('[data-refresh]').forEach(b => { b.title = behind + old + unknown + t; });
+  $$('[data-refresh]').forEach(b => { b.title = behind + old + unknown + notRead + t; });
   const st = $('#save-status'), n = $('#sync-note');
-  const sync = st && /^(ready|saved)$/.test(st.dataset.s) ? (behind || old ? 'behind' : doubt ? doubt : S.pulling ? '' : S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
+  const sync = st && /^(ready|saved)$/.test(st.dataset.s) ? (behind || old ? 'behind' : doubt ? doubt : S.pullError && !S.pulling ? 'failed' : notRead ? 'behind' : S.pulling ? '' : S.needs ? 'offline' : '') : '';
   if (st) {
     if (sync) st.dataset.sync = sync; else delete st.dataset.sync;
-    const said = sync === 'behind' ? 'Not up to date' : sync === 'asking' ? 'Checking…' : sync === 'unknown' ? 'Can’t check now' : sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
+    const words = sync === 'behind' && !behind && !old && st.dataset.s === 'saved' ? st.dataset.said : 'Not up to date';
+    const said = sync === 'behind' ? words : sync === 'asking' ? 'Checking…' : sync === 'unknown' ? 'Can’t check now' : sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
     if (st.textContent !== said) st.textContent = said;
   }
   const at = refreshedAt(), when = at ? agoLabel(at) : null;
@@ -346,8 +349,9 @@ function syncNote() {
     : old ? `As of ${agoLabel(age.since)}`
     : doubt ? (doubt === 'asking' ? 'Checking when your banks were last read…' : `Can’t check now${when ? ` · as of ${when}` : ''}`)
     : S.pullError ? (sync ? (when ? `As of ${when}` : never) : 'Refresh failed')
+    : notRead ? (refused.length > 1 ? `${refused.length} banks not read` : `${refused[0].bank} ${refused[0].since ? `as of ${agoLabel(refused[0].since)}` : 'not read'}`)
     : when ? `Refreshed ${when}` : never;
-  n.title = behind ? behind + t : old ? old + t : unknown ? unknown + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
+  n.title = behind ? behind + t : old ? old + t : unknown ? unknown + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : notRead + t;
   if (st) st.title = sync ? n.title : '';
 }
 setInterval(syncNote, 60000);
@@ -362,7 +366,9 @@ const editWaits = () => [...unwritten.values()].some(x => !x.failed);
 const filing = () => !!window.ReviewCard && window.ReviewCard.saving();
 const busy = () => busyTyping() || refreshingNow || saving > 0 || filing() || editWaits() || $('#save-status').dataset.s === 'saving';
 const newDay = () => !!S.day && S.day !== todayStr();
-const due = () => held.due() || newDay();
+const whatIsOld = () => [S.figuresOld ? 'figures' : '', ...oldBanks().map(b => b.id)].join();
+const timePassed = () => newDay() || (!!S.day && S.shownOld !== whatIsOld());
+const due = () => held.due() || timePassed();
 async function catchUp(quiet) {
   if (document.visibilityState === 'hidden' || !due()) return;
   if (busy()) { catchUpSoon(BUSY_MS); return; }
@@ -371,7 +377,7 @@ async function catchUp(quiet) {
     await reading(async () => {
       if (!due()) return;
       await readLatest();
-      if (held.undrawn || newDay()) draw(() => busy() || changes !== before);
+      if (held.undrawn || timePassed()) draw(() => busy() || changes !== before);
       synced();
     }, quiet);
   } catch (e) {
@@ -477,7 +483,7 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 function checkNow() { held.doubt(); catchUpSoon(0); }
 addEventListener('online', checkNow);
 addEventListener('pageshow', e => { if (e.persisted) checkNow(); });
-setInterval(() => { if (newDay()) catchUpSoon(0); }, 60 * 1000);
+setInterval(() => { if (timePassed()) catchUpSoon(0); }, 60 * 1000);
 async function refreshBanks() {
   if (refreshingNow) return;
   refreshingNow = true;
@@ -606,6 +612,9 @@ function route() {
   const changed = key + '/' + (arg || '') !== shownView;
   if (changed) { shownView = key + '/' + (arg || ''); window.UI.scrollTo(0); panel.hide(); closeSimPop(); }
   S.view = key;
+  S.shownOld = whatIsOld();
+  const stillTrue = said[2];
+  if (stillTrue && !stillTrue()) setStatus('ready');
   const nav = NAV_OF[key] || key;
   $$('.side .nv[data-page], .tbar a[data-tab]').forEach(a => { const k = a.dataset.page || a.dataset.tab; if (k === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
   showTab(changed);
@@ -649,7 +658,7 @@ function pageCtx(arg, sub) {
     summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
     netWorth: netWorthNow, nwPoints, figures, refreshed: () => { const at = refreshedAt(); return S.lastImport && S.lastImport.importedAt ? `<span data-refreshed>${esc(at ? timeLabel(at) : '…')}</span>` : ''; },
     syncTaxEvents, editTax, saveTax,
-    alerts: () => whileUnchanged('alerts', () => PS.alerts(S, { A: summary() && summary().A, pullError: pullTrouble(), taxResult, flowModel, rewards: rewardsNow })),
+    alerts: () => whileUnchanged(`alerts ${whatIsOld()}`, () => PS.alerts(S, { A: summary() && summary().A, now: Date.now(), figures: figures(), pullError: pullTrouble(), taxResult, flowModel, rewards: rewardsNow })),
     alertAction: async (act, id) => {
       if (act.startsWith('go:')) { location.hash = act.slice(3); return; }
       if (act.startsWith('retry:') && window.ConnectionsCard) {
@@ -657,7 +666,8 @@ function pageCtx(arg, sub) {
         setStatus('saving', `Retrying ${(c && c.institution) || 'the bank'}…`);
         const said = await window.ConnectionsCard.refresh(cid, (c && c.institution) || 'the bank');
         try { await loadAll(); } catch (e) { setStatus('error', e.message); return; }
-        setStatus('saved', said);
+        const unread = () => window.Overview.unreadBanks(S.connections, { now: Date.now() }).some(b => b.id === cid);
+        if (unread()) setStatus('error', said, unread); else setStatus('saved', said);
         return;
       }
       if (act === 'filed' && S.taxYear) {

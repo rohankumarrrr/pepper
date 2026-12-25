@@ -38,6 +38,7 @@
 .ac-status { display: flex; align-items: center; gap: 8px; padding: 0 4px; min-width: 0; }
 
 .panel-sub { display: flex; flex-direction: column; gap: 2px; margin-bottom: 10px; }
+.panel-sub .sub { white-space: normal; }
 .panel-sub b { color: var(--ink-hi); font-weight: 600; }
 .ac-read, .ac-conn { display: flex; flex-direction: column; gap: 8px; padding: 14px 0; border-top: 1px solid rgba(255,255,255,.08); }
 .ac-read .btn { align-self: flex-start; margin-top: 4px; }

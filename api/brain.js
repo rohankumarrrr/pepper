@@ -42,8 +42,13 @@ const disconnect = (ctx, itemId) => CN.oneAtATime(async () => {
   if (st.items[itemId]) st.items[itemId].removed = true;
   await save(st, dayIn(ctx.timeZone, ctx.now));
   await closeAccounts(store, st, id => (st.accounts[id] || {}).item_id === itemId);
+  await dropConnection(store, itemId);
   return item;
 });
+async function dropConnection(store, itemId) {
+  const doc = await store.getDoc('imports/connections'), D = doc && parse(doc.text, null), left = ((D || {}).connections || []).filter(c => c.id !== itemId);
+  if (D && D.connections && left.length < D.connections.length) await store.putDoc('imports/connections', JSON.stringify(Object.assign({}, D, { connections: left }), null, 2) + '\n', {});
+}
 async function closeAccounts(store, st, gone) {
   const doc = await store.getDoc('profile/accounts');
   if (!doc) return;
@@ -167,7 +172,7 @@ async function pull(ctx) {
   const tokens = stored ? {} : await CN.tokens(store, ctx.plaid);
   const synced = stored ? { store: loaded.st, added: 0, removed: 0, errors: [] } : await SYNC.syncAll({ call, token: id => tokens[id] || null, items: () => items,
     load: () => loaded.st, settle: A.rejoin, save: st => loaded.save(st, today) }, { now, today });
-  const refused = synced.errors.filter(e => ['token', 'item', 'accounts', 'transactions'].includes(e.step) && !CN.NOT_OFFERED.test(e.code)), codes = [...new Set(refused.map(e => e.code))].join(', ');
+  const refused = synced.errors.filter(SYNC.isRefusal), codes = [...new Set(refused.map(e => e.code))].join(', ');
   const sfr = await SF.read(store, ctx.plaid && ctx.plaid.secret, { fetchImpl: ctx.fetchImpl, now, timeZone: ctx.timeZone, pressed: ASKS_BANKS.has(ctx.source), ask: !stored });
   const answered = sfr.read && !sfr.read.gone && !(sfr.asked && !(sfr.read.last || {}).ok);
   const them = items.length === 1 ? items[0].institution || 'your bank' : `any of your ${answered ? 'Plaid ' : ''}banks`;

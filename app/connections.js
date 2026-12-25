@@ -50,11 +50,13 @@ async function simplefinOne(body) {
     return r.message || (r.ok ? 'Done.' : 'That didn’t work. Try again.');
   } catch (e) { return 'Pepper couldn’t be reached. Try again.'; }
 }
+const couldntRead = (name, code) => `Pepper couldn’t read all of ${name} (${code}), so some of its figures here can be old or missing. If that goes on, sign in to it again under Connections.`;
 async function refreshOne(id, name) {
   try {
     const r = await post('/api/connections/refresh', { id });
     if (!r.ok) return r.message || 'That didn’t work. Try again.';
     if (r.simplefin) return simplefinRead(r, name);
+    if (r.unread) return couldntRead(name, r.unread);
     const refused = (r.refused || [])[0];
     if (refused && !(r.asked || []).length) return `Plaid wouldn’t fetch from ${name} on demand (${refused.code}), so this is what Plaid last had${r.added ? `: ${r.added} new` : ', and nothing in it is new'}. Plaid checks the bank itself a few times a day.`;
     return r.added ? `${r.added} new from ${name}.` : `Asked ${name} for anything new. Nothing yet; Pepper looks once more in a minute.`;
@@ -66,8 +68,10 @@ async function linkOne(ask) {
     if (!w.done) { const e = w.error; return e ? `Plaid couldn’t finish: ${e.display_message || e.error_message || e.error_code || 'it stopped'}. Nothing changed; try again later.` : 'Closed before it finished. Nothing changed.'; }
     const r = await post('/api/connections/linked', ask.id ? { id: ask.id } : { publicToken: w.publicToken, institution: w.institution });
     if (!r.ok) return r.message || 'Plaid finished, but Pepper couldn’t keep the connection. Try again.';
-    if (r.message) return r.message;
-    return ask.id ? 'Signed in again. Its data is up to date.' : `${r.institution || 'It'} is connected.`;
+    const did = ask.id ? 'Signed in again' : `${r.institution || 'It'} is connected`;
+    if (!r.pulled) return `${did}, but the pull after it failed: ${r.message}`;
+    if (r.unread) return ask.id ? couldntRead(r.institution || 'the bank', r.unread) : `${did}, but Pepper couldn’t read all of it yet (${r.unread}).`;
+    return ask.id ? `${did}. Its data is up to date.` : `${did}.`;
   } catch (e) { return e.message; }
 }
 

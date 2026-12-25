@@ -1,5 +1,6 @@
 'use strict';
 const { linkConfig, updateConfig } = require('../importers/plaid/link-core.js');
+const { NOT_OFFERED } = require('../importers/plaid/sync-core.js');
 const { BLOB_KEYS: K } = require('./blobs.js');
 
 const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return dflt; } };
@@ -94,7 +95,6 @@ async function askBank(call, token, st, itemId) {
   return out;
 }
 
-const NOT_OFFERED = /INVALID_PRODUCT|PRODUCTS_NOT_SUPPORTED|NO_LIABILITY_ACCOUNTS|NO_INVESTMENT_ACCOUNTS|ADDITIONAL_CONSENT_REQUIRED/;
 const LOGIN = new Set(['ITEM_LOGIN_REQUIRED', 'PENDING_EXPIRATION', 'PENDING_DISCONNECT']);
 const signsIn = (last, errs) => !!last && (last.status === 403 || errs.some(e => e.code === 'gen.auth' || e.code === 'con.auth'));
 function connectionsDoc({ st, items, led, now, simplefin }) {
@@ -104,7 +104,7 @@ function connectionsDoc({ st, items, led, now, simplefin }) {
   const plaid = (items || []).map(i => {
     const S = (st.items || {})[i.item_id] || {}, problems = ((S.last && S.last.errors) || []).filter(e => !NOT_OFFERED.test(e));
     return { id: i.item_id, via: 'plaid', institution: i.institution || S.institution || null, accounts: mine(i.item_id),
-      bankAt: latest(S.lastTransactionsUpdate, S.lastInvestmentsUpdate, S.holdingsAt), checkedAt: S.syncedAt || null, arriving: waiting(S, now),
+      bankAt: latest(S.lastTransactionsUpdate, S.lastInvestmentsUpdate, S.holdingsAt), checkedAt: S.syncedAt || null, unread: S.unread || null, arriving: waiting(S, now),
       state: LOGIN.has(S.error) ? 'login' : S.error ? 'error' : !S.syncedAt ? 'new' : problems.length ? 'partial' : 'ok',
       error: S.error || null, problems, consentEnds: S.consentEnds || null };
   });
@@ -126,4 +126,4 @@ function waiting(S, now) {
 }
 const sameConnections = d => JSON.stringify(Object.assign({}, d, { at: null, connections: ((d && d.connections) || []).map(c => Object.assign({}, c, { checkedAt: null })) }));
 
-module.exports = { NOT_OFFERED, seal, unseal, tokens, readable, dropToken, itemsOf, anyBank, oneAtATime, settled, linkToken, linkNew, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };
+module.exports = { seal, unseal, tokens, readable, dropToken, itemsOf, anyBank, oneAtATime, settled, linkToken, linkNew, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };

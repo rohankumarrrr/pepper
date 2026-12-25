@@ -282,12 +282,20 @@ function monthsOfFreedom(I) {
 function fmt(v) { return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) % 1 ? 2 : 0, minimumFractionDigits: Math.abs(v) % 1 ? 2 : 0 }); }
 
 const OLD_AFTER_MS = 2 * 3600e3;
+const clockTime = (iso, timeZone) => new Date(iso).toLocaleString('en-US', Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, timeZone ? { timeZone, timeZoneName: 'short' } : {})).replace(/\u202f/g, ' ');
+function unreadBanks(connections, { now, timeZone, figures }) {
+  return ((connections || {}).connections || []).filter(c => c.unread).map(c => {
+    const { since, from, never, code } = c.unread, bank = c.institution || 'A bank';
+    return { id: c.id, bank, since, code, never: !!never, old: now - Date.parse(since || from) >= OLD_AFTER_MS, inFiguresAge: !!figures && !!since && since >= figures.since,
+      lastRead: since ? `Pepper last read it ${clockTime(since, timeZone)}` : never ? 'Pepper hasn’t read all of it yet' : 'Pepper can’t say when it last read it',
+      title: since ? `${bank}’s figures are from ${clockTime(since, timeZone)}` : never ? `Pepper hasn’t read all of ${bank} yet` : `${bank}’s figures may be old` };
+  });
+}
 function figuresAge(pulls, { now, timeZone, importedAt }) {
   if (!pulls) return null;
   const since = pulls.goodAt || (pulls.message ? importedAt : null) || null;
   if (!since) return null;
-  const zone = timeZone ? { timeZone, timeZoneName: 'short' } : {};
-  const at = iso => new Date(iso).toLocaleString('en-US', Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, zone)).replace(/\u202f/g, ' ');
+  const at = iso => clockTime(iso, timeZone);
   const old = now - Date.parse(since) >= OLD_AFTER_MS, failing = !!pulls.message;
   const why = failing ? 'Pepper has tried to refresh them since then and couldn’t.' : old ? 'Pepper hasn’t read your banks since then.' : null;
   const lastTry = failing ? `The last try${pulls.triedAt ? `, ${at(pulls.triedAt)}` : ''}: ${pulls.message.replace(/\.?$/, '.')}` : null;
@@ -295,6 +303,6 @@ function figuresAge(pulls, { now, timeZone, importedAt }) {
   return { since, day, old, failing, title: `Pepper’s figures are from ${at(since)}`, why, detail: [why, lastTry].filter(Boolean).join(' ') || null };
 }
 
-const api = { figuresAge, todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
+const api = { figuresAge, unreadBanks, todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
 if (node) module.exports = api; else root.Overview = api;
 })(typeof window !== 'undefined' ? window : globalThis);

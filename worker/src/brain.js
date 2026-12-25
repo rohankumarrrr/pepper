@@ -107,11 +107,12 @@ export class Brain extends DurableObject {
       let item = null;
       if (o && o.publicToken && !o.id) item = await CN.linked({ store, call: SYNC.plaidClient(p), plaid: p, st: (await BR.loadStored(store)).st }, o);
       this.readiness = null;
-      const r = await this.pull('connection', true);
+      const r = await this.pull('connection', true), read = r.ok ? await this.lastRead(item ? item.item_id : o.id) : {};
       await this.ctx.storage.setAlarm(Date.now() + 20 * 1000);
-      return { ok: true, institution: item ? item.institution : null, pulled: r.ok, message: r.ok ? null : r.message, notes: r.ok ? r.summary.notes : [] };
+      return { ok: true, institution: item ? item.institution : read.institution || null, unread: read.unread ? read.unread.code : null, pulled: r.ok, message: r.ok ? null : r.message, notes: r.ok ? r.summary.notes : [] };
     } catch (e) { return { ok: false, code: e.code || 'failed', message: e.message }; }
   }
+  async lastRead(id) { return (await BR.loadPlaid(this.store())).st.items[id] || {}; }
   async refreshOne(id) {
     try {
       const p = this.plaid(), store = this.store();
@@ -121,7 +122,8 @@ export class Brain extends DurableObject {
       if (asked.asked.length) await new Promise(r => setTimeout(r, 7000));
       const r = await this.pull('connection');
       if (asked.asked.length) await this.ctx.storage.setAlarm(Date.now() + 75 * 1000);
-      return { ok: r.ok, asked: asked.asked, refused: asked.refused, added: r.ok ? r.summary.plaid.added : 0, message: r.ok ? null : r.message };
+      const { unread } = r.ok ? await this.lastRead(id) : {};
+      return { ok: r.ok, unread: unread ? unread.code : null, asked: asked.asked, refused: asked.refused, added: r.ok ? r.summary.plaid.added : 0, message: r.ok ? null : r.message };
     } catch (e) { return { ok: false, code: e.code || 'failed', message: e.message }; }
   }
   async simplefin(o) {

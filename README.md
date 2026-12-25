@@ -48,7 +48,7 @@ Open <http://127.0.0.1:8787>. **Get started** on Home walks you through the rest
 
 4. Restart `npm start`, then open **Get started** and choose **Connect your banks**. Do this on a computer, since some banks open their own sign-in window.
 
-Pepper then reads your banks every 30 minutes while it's running. When it couldn't read any of them for two hours, every page says how old the figures are, and Settings says why.
+Pepper then reads your banks every 30 minutes while it's running. When it couldn't read any of them for two hours, every page says how old the figures are, and Settings says why. When Plaid can't read just one of them, Accounts and Settings say when Pepper last read it, and after two hours Home and the sidebar say so too.
 
 Some large banks, such as Chase, need Plaid to approve your app's profile first. Plaid's dashboard says which ones and what's missing.
 

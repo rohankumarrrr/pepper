@@ -203,6 +203,22 @@ function staleWhy(stale, connections) {
 const COULDNT_REFRESH = 'Pepper couldn’t refresh';
 const pullAlert = age => (age.old ? { id: 'figures-old', group: 'data', level: 'warn', due: null, title: age.title, detail: age.detail }
   : age.failing ? { id: 'pull-error', group: 'data', level: 'warn', due: null, title: COULDNT_REFRESH, detail: `${age.title}. ${age.detail}` } : null);
+const signInAlertId = bank => `connection-${bank}`;
+const isBankAge = a => /^(bank-unread|conn-stale)-/.test(a.id);
+function bankAgeAlerts(connections, others, { today, now, timeZone, figures }) {
+  const told = new Set(others.map(a => a.id)), age = figures && figures.old ? figures : null, out = [];
+  const old = new Map((now ? O.unreadBanks(connections, { now, timeZone, figures: age }) : []).filter(b => b.old).map(b => [b.id, b]));
+  for (const c of (connections || {}).connections || []) {
+    const b = old.get(c.id), st = b ? null : connectionStale(c, today);
+    if (b ? b.inFiguresAge || (c.error && told.has(signInAlertId(b.bank))) : !st) continue;
+    out.push(Object.assign(b ? { id: `bank-unread-${b.id}`, title: b.title,
+      detail: `Pepper has tried to read ${b.bank}${b.since ? ' since then' : ''} and couldn’t (${b.code}), so its balances and transactions here can be ${b.never ? 'missing' : 'out of date'}. Retry it; if it still doesn’t answer, sign in to it again under Connections.` }
+      : { id: `conn-stale-${c.id}-${st.since}`, title: `${c.institution || 'A bank'} hasn’t sent new data since ${label(st.since)}`,
+        detail: `That’s ${st.days} days, so something is wrong with the connection${c.state === 'error' && c.error ? ` (${c.error})` : ''}. Retry it; if it still doesn’t update, sign in to it again under Connections.` },
+    { group: 'data', level: 'warn', due: null, actions: [{ label: 'Retry', act: `retry:${c.id}` }, { label: 'Connections', act: 'go:accounts/connections' }] }));
+  }
+  return out;
+}
 function dataAlerts(ctx) {
   const out = [], today = ctx.today, latest = latestBalances(ctx.balances || []);
   const stale = (ctx.accounts || []).filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card') && latest[a.id] && days(latest[a.id].date, today) > 2);
@@ -215,18 +231,12 @@ function dataAlerts(ctx) {
     actions: [{ label: 'Open it', act: `go:sim/${x.id}` }] });
   if (ctx.pullError) out.push({ id: 'pull-error', group: 'data', level: 'warn', due: null, title: COULDNT_REFRESH, detail: ctx.pullError });
   for (const c of ((ctx.coverage || {}).connections || []).filter(c => c.needsAttention)) out.push({
-    id: `connection-${c.institution}`, group: 'data', level: 'warn', due: null, title: `${c.institution} needs you to sign in again`,
+    id: signInAlertId(c.institution), group: 'data', level: 'warn', due: null, title: `${c.institution} needs you to sign in again`,
     detail: c.via === 'simplefin' ? `SimpleFIN can’t read ${c.institution} until you sign in again, so its accounts may be out of date. Connections on the Accounts page says what SimpleFIN asked for.`
       : `Pepper’s connection to ${c.institution} is ${c.status || 'broken'}, so its accounts may be out of date. Sign in again under Connections on the Accounts page.`,
     actions: [{ label: 'Connections', act: 'go:accounts/connections' }],
   });
-  for (const c of ((ctx.connections || {}).connections || [])) {
-    const st = connectionStale(c, today);
-    if (!st) continue;
-    out.push({ id: `conn-stale-${c.id}-${st.since}`, group: 'data', level: 'warn', due: null, title: `${c.institution || 'A bank'} hasn’t sent new data since ${label(st.since)}`,
-      detail: `That’s ${st.days} days, so something is wrong with the connection${c.state === 'error' && c.error ? ` (${c.error})` : ''}. Retry it; if it still doesn’t update, sign in to it again under Connections.`,
-      actions: [{ label: 'Retry', act: `retry:${c.id}` }, { label: 'Connections', act: 'go:accounts/connections' }] });
-  }
+  out.push(...bankAgeAlerts(ctx.connections, out, ctx));
   for (const n of (ctx.notes || []).filter(n => /doesn.t know|no connection has|more than one bank account|no line of their own/.test(n))) out.push({
     id: `mapping-${n.slice(0, 40)}`, group: 'data', level: 'warn', due: null, title: /account/.test(n) ? 'There’s an account Pepper can’t match' : 'Data Pepper can’t place', detail: n,
   });
@@ -241,6 +251,6 @@ function alerts(ctx) {
     .sort((a, b) => RANK[a.level] - RANK[b.level] || ((a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : 0));
 }
 
-const api = { alerts, pullAlert, unconfirmed, liquid, connectionStale, CONNECTION_STALE_DAYS };
+const api = { alerts, pullAlert, isBankAge, bankAgeAlerts, unconfirmed, liquid, connectionStale, CONNECTION_STALE_DAYS };
 if (node) module.exports = api; else root.Alerts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

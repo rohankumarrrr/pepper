@@ -97,10 +97,22 @@ async function fillLogos(call, store, item, access_token, today, budget, nowISO)
   }
 }
 
+const FIGURE_STEPS = ['token', 'item', 'accounts', 'transactions'];
+const NOT_OFFERED = /INVALID_PRODUCT|PRODUCTS_NOT_SUPPORTED|NO_LIABILITY_ACCOUNTS|NO_INVESTMENT_ACCOUNTS|ADDITIONAL_CONSENT_REQUIRED/;
+const isRefusal = e => FIGURE_STEPS.includes(e.step) && !NOT_OFFERED.test(e.code);
+const lastErrors = S => ((S.last && S.last.errors) || []).map(said => { const [step, code] = said.split(': '); return { step, code }; });
+const lastReadInFull = S => (lastErrors(S).some(isRefusal) ? null : S.syncedAt || null);
 async function syncItem(ctx, store, item, now, day) {
+  const S = store.items[item.item_id] = Object.assign(store.items[item.item_id] || {}, { institution: item.institution, institution_id: item.institution_id, added: item.added || null });
+  const since = lastReadInFull(S), kept = since ? { since } : S.unread || { since, from: now.toISOString(), never: !S.syncedAt };
+  const errors = await readItem(ctx, store, item, S, now, day), refused = errors.find(isRefusal);
+  if (refused) S.unread = Object.assign({}, kept, { code: refused.code });
+  else delete S.unread;
+  return errors;
+}
+async function readItem(ctx, store, item, S, now, day) {
   const nowISO = now.toISOString(), today = day || localDay(now), errors = [];
   const access_token = await ctx.token(item.item_id);
-  const S = store.items[item.item_id] = Object.assign(store.items[item.item_id] || {}, { institution: item.institution, institution_id: item.institution_id, added: item.added || null });
   if (!access_token) return [{ item: item.item_id, bank: item.institution, step: 'token', code: 'no_token', message: 'Pepper has no access token for it.' }];
   const step = async (name, fn) => { try { await fn(); } catch (e) { errors.push({ item: item.item_id, bank: item.institution, step: name, code: e.code || 'failed', message: e.message }); } };
   let products = [], accounts = [];
@@ -159,4 +171,4 @@ async function syncAll(io, opts) {
   return { store, errors, added, removed };
 }
 
-module.exports = { plaidClient, syncAll, syncItem, emptyStore, slim, logoFields, fillLogos, madeOn, firstId, localDay };
+module.exports = { plaidClient, syncAll, syncItem, isRefusal, NOT_OFFERED, emptyStore, slim, logoFields, fillLogos, madeOn, firstId, localDay };

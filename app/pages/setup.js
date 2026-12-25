@@ -13,8 +13,8 @@ const BODY = {
 function banks(ctx) {
   const list = (ctx.S.connections || {}).connections || [];
   if (!list.length) return '';
-  const arriving = list.some(c => c.arriving);
-  return `<div class="su-banks">${list.map(c => U.row({ lead: `<span class="circ" style="--h:var(--good)">${U.icon('check')}</span>`, name: esc(c.institution || 'A bank'), sub: `${(c.accounts || []).length} account${(c.accounts || []).length === 1 ? '' : 's'}${c.arriving ? ' · older transactions are still arriving' : ''}` })).join('')}</div>
+  const arriving = list.some(c => c.arriving), unread = new Map(window.Overview.unreadBanks(ctx.S.connections, { now: Date.now() }).map(b => [b.id, b.lastRead]));
+  return `<div class="su-banks">${list.map(c => U.row({ lead: `<span class="circ" style="--h:var(--${unread.has(c.id) ? 'warn' : 'good'})">${U.icon(unread.has(c.id) ? 'refresh' : 'check')}</span>`, name: esc(c.institution || 'A bank'), sub: `${(c.accounts || []).length} account${(c.accounts || []).length === 1 ? '' : 's'}${unread.has(c.id) ? ` · ${unread.get(c.id)}` : c.arriving ? ' · older transactions are still arriving' : ''}` })).join('')}</div>
     ${arriving ? '<p class="sub wrap">Plaid sends the last 30 days first and the older ones over the next few minutes to a day. Pepper picks them up by itself.</p>' : ''}<p class="sub"><a class="link" href="#accounts/connections">Manage connections</a></p>`;
 }
 
