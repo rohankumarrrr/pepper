@@ -57,6 +57,7 @@ const paysBack = (plan, key, employer) => !employer || isNamed(plan.options[key]
 const appliesTo = (e, key) => e.applies === 'all' || e.applies === 'both' || e.applies === key || (Array.isArray(e.applies) && e.applies.includes(key));
 
 const isTaxed = p => p.withheldPct != null && p.withheldPct !== '';
+const CHARGED_EARLY_DAYS = 5;
 const oneTimePayments = O => (O.perks || []).map((p, k) => ({ p, k })).filter(({ p }) => p.kind === 'oneTime' && p.date).map(({ p, k }) => {
   const amount = +p.amount || 0, wages = isTaxed(p) ? amount / (1 - p.withheldPct / 100) : 0;
   return { id: `perk-${k}`, label: p.label, date: p.date, amount, kind: 'in', applies: 'all', wages, withheld: isTaxed(p) ? wages - amount : 0 };
@@ -390,10 +391,17 @@ function simulate(plan, key) {
   const moveEnd = isFinite(moveI) ? `${yOf(moveI - 1)}-${pad2(mOf(moveI - 1))}-${pad2(daysIn(moveI - 1))}` : null;
   const billList = (plan.bills || []).filter(b => b && b.key && +b.amount > 0 && /^\d{4}-\d{2}-\d{2}$/.test(b.date || '')).map(b => Object.assign({ at: parseD(b.date), step: billStep(b.frequency) }, b, b.untilMove ? { until: [b.untilOwn, moveEnd].filter(Boolean).sort()[0] || null } : {}));
   const billAvgOf = b => (b.step ? +b.amount * (b.step.d ? 365 / 12 / b.step.d : 1 / b.step.m) : 0);
+  const today = H ? parseD(H.start.date) : null;
+  const running = b => {
+    if (!today || !b.step) return false;
+    const i = b.step.m ? b.at.i - b.step.m : b.at.i;
+    return (b.step.m ? dayNum(yOf(i), mOf(i), Math.min(b.at.d, daysIn(i))) : b.at.dn - b.step.d) <= today.dn + CHARGED_EARLY_DAYS;
+  };
+  for (const b of billList) b.running = running(b);
   const billTimes = (b, i) => {
     const end = b.until ? parseD(b.until) : null, from = dayNum(yOf(i), mOf(i), 1), to = Math.min(from + daysIn(i) - 1, end ? end.dn : Infinity);
-    if (!b.step || b.step.m) return i >= b.at.i && (b.step ? (i - b.at.i) % b.step.m === 0 : i === b.at.i) && dayNum(yOf(i), mOf(i), Math.min(b.at.d, daysIn(i))) <= to ? 1 : 0;
-    const k0 = Math.max(0, Math.ceil((from - b.at.dn) / b.step.d)), k1 = Math.floor((to - b.at.dn) / b.step.d);
+    if (!b.step || b.step.m) return (i >= b.at.i || b.running) && (b.step ? (i - b.at.i) % b.step.m === 0 : i === b.at.i) && dayNum(yOf(i), mOf(i), Math.min(b.at.d, daysIn(i))) <= to ? 1 : 0;
+    const k0 = Math.max(b.running ? -Infinity : 0, Math.ceil((from - b.at.dn) / b.step.d)), k1 = Math.floor((to - b.at.dn) / b.step.d);
     return Math.max(0, k1 - k0 + 1);
   };
   const withBills = (prof, i) => {

@@ -73,8 +73,9 @@ function netWorthTimeline(S) {
   const today = S.today, d = baseDecision(S), M = d && S.models[d.id], H = M && M.handoff;
   const baseKey = d && M && !M.flow ? (d.decided || d.base || (M.ranking || [])[0]) : null;
   const lastEnd = periodList(S).map(p => p.end).sort().pop();
-  const F = H && H[baseKey] ? H[baseKey].forecast : lastEnd && lastEnd >= today ? FC.run(forecastCtx(S), { until: BU.addDays(lastEnd, 1), assumptions: S.assumptions || {} }) : null;
-  const branches = H ? M.options.filter(o => H[o.key]).map(o => {
+  const ahead = key => !!H && !!H[key] && !H[key].started;
+  const F = ahead(baseKey) ? H[baseKey].forecast : lastEnd && lastEnd >= today ? FC.run(forecastCtx(S), { until: BU.addDays(lastEnd, 1), assumptions: S.assumptions || {} }) : null;
+  const branches = H ? M.options.filter(o => ahead(o.key)).map(o => {
     const sim = M.sims[o.key], h = H[o.key];
     const rows = sim.rows.filter(r => r.i >= sim.handoff.i).map(r => ({ date: dayS(Date.UTC(Math.floor(r.i / 12), r.i % 12 + 1, 0) / 864e5), v: r.nw, parts: partsOfBal(r.bal) }));
     return { key: o.key, name: o.name, start: h.date, at: h.at.nw, base: o.key === baseKey, points: [{ date: h.date, v: h.at.nw, parts: partsOfBal(h.at) }].concat(rows) };
@@ -160,12 +161,16 @@ function withShared(S, d, plan, defaults) {
 }
 function handoffFor(S, d, shared) {
   if (!S.balances.length || shared.global.startFrom === 'typed') return null;
-  const keys = Object.keys(shared.options || {}), y = +S.today.slice(0, 4) + 1;
-  const H = FC.forDecision(Object.assign(forecastCtx(S), { events: storedEvents(S) }), d.id, keys.map(k => ({ key: k, start: shared.options[k].start, payments: DE.oneTimePayments(shared.options[k]) })), {
+  const keys = Object.keys(shared.options || {}), base = baseDecision(S), followed = base && ((S.plans[base.id] || {}).options || {})[base.decided || base.base];
+  const planPays = followed ? DE.oneTimePayments(followed) : [];
+  const sameJob = O => !!followed && O.start === followed.start && String(O.name || '').startsWith(followed.name);
+  const paymentsOf = O => DE.oneTimePayments(O).map(p => Object.assign(p, { inPlan: planPays.some(x => (x.date === p.date && x.amount === p.amount) || (sameJob(O) && (x.label === p.label || x.date === p.date))) }));
+  const H = FC.forDecision(Object.assign(forecastCtx(S), { events: storedEvents(S) }), d.id, keys.map(k => ({ key: k, start: shared.options[k].start, payments: paymentsOf(shared.options[k]) })), {
     assumptions: S.assumptions || shared.global,
-    gapMonthly: k => DE.sumCats(DE.costsFor(shared, k, 'preStart', y).prof),
-    gapProfile: k => DE.costsFor(shared, k, 'preStart', y).prof,
+    gapMonthly: (k, y) => DE.sumCats(DE.costsFor(shared, k, 'preStart', y).prof),
+    gapProfile: (k, y) => DE.costsFor(shared, k, 'preStart', y).prof,
   });
+  for (const h of Object.values(H)) if (h.withPlanPay) h.payFrom = (followed && followed.name) || 'your job';
   return Object.keys(H).length ? H : null;
 }
 function simulateDecision(S, id) {

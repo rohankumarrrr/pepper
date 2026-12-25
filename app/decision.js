@@ -21,6 +21,7 @@ function mergeDeep(b, saved) {
   return saved === undefined ? b : saved;
 }
 const monthName = s => { const p = String(s).split('-').map(Number); return D.MONTHS[p[1] - 1] + ' ' + p[0]; };
+const STALE_START_DAYS = 7;
 const dateName = s => { const d = D.parseD(s); return `${D.MONTHS[d.m - 1]} ${d.d}, ${d.y}`; };
 const H = () => D.effectiveHorizon(plan);
 const solo = () => KEYS.length === 1;
@@ -555,12 +556,20 @@ function eventsCard() {
     <div class="tbl-wrap"><table class="tbl edit events"><thead><tr><th>Item</th><th>Month</th><th class="r">Amount</th><th class="r">Months</th><th>Applies to</th><th></th></tr></thead><tbody>${rows}</tbody></table></div>
     <div class="row-actions"><button type="button" class="btn sm add" data-act="add-event">Add big expense</button></div></div>`;
 }
+function startNotes(H) {
+  const day = (d, n) => window.Budget.addDays(d, n);
+  return KEYS.filter(k => H[k]).flatMap(k => {
+    const h = H[k], name = esc(plan.options[k].name || k), eve = day(h.date, -1), at = h.started ? h.at : {}, late = at.oldest && at.oldest < day(eve, -STALE_START_DAYS);
+    return [h.started ? `${name} has started, so it keeps ${at.day > eve ? `the first balances Pepper has, from ${dateName(at.day)}` : `the balances from ${dateName(eve)}`}.${late ? ` One of them was last read on ${dateName(at.oldest)}.` : ''}${(at.unread || []).map(a => ` ${esc(a.name)} isn’t in them: Pepper first read it on ${dateName(a.from)}.`).join('')}` : '',
+      h.payFrom ? `${name} starts with your pay from ${esc(h.payFrom)} until ${dateName(h.date)}.` : ''];
+  }).filter(Boolean).map(t => `<p class="sub">${t}</p>`).join('');
+}
 function startCard() {
   const G = plan.global, y = D.parseD(G.asOf).y, H = R && R.plan && R.plan.handoff;
   const sources = (DOC.sources || []).length ? `<p class="subhead">Sources</p><ul class="sources">${DOC.sources.map(s => `<li><a href="${esc(s.url)}" target="_blank" rel="noopener">${esc(s.label)}</a></li>`).join('')}</ul>` : '';
   if (H) {
     const rows = KEYS.filter(k => H[k]).map(k => `<tr><td>${esc(plan.options[k].name || k)}</td><td>${dateName(H[k].date)}</td><td class="r">${usd(H[k].at.cash)}</td><td class="r">${usd(H[k].at.nw)}</td></tr>`).join('');
-    return `<div class="card"><div class="card-head"><div><h2>Where you start</h2><p>Each option starts where your budget plan has you on its start date: today’s balances, what each budget period has left to spend, your events list and growth at the shared assumptions.</p></div></div>
+    return `<div class="card"><div class="card-head"><div><h2>Where you start</h2><p>Each option starts where your budget plan has you on its start date: today’s balances, what each budget period has left to spend, your events list and growth at the shared assumptions.</p>${startNotes(H)}</div></div>
       <div class="tbl-wrap"><table class="tbl"><thead><tr><th>Option</th><th>Starts</th><th class="r">Cash</th><th class="r">Net worth</th></tr></thead><tbody>${rows}</tbody></table></div>
       <div class="fields">${field('IRA per year', 'global.iraAnnual', 'num', '', 500)}</div>
       ${sources}</div>`;
