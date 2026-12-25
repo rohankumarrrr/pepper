@@ -182,16 +182,21 @@ async function matchPurchases(purchases, docs, io) {
   return saved;
 }
 async function markClaimedPayments(purchases, io) {
-  const seen = new Set((purchases || []).filter(x => !x.pending && /^events\//.test(x.key || '')).map(x => x.key));
+  const seen = new Map((purchases || []).filter(x => !x.pending && /^events\//.test(x.key || '')).map(x => [x.key, x.id]).reverse()), ids = new Set((purchases || []).map(x => x.id));
   if (!seen.size) return 0;
   for (let attempt = 0; attempt < 3; attempt++) {
     const cur = await io.call('GET', '/api/data/plans/events');
     if (!cur || !cur.plan) return 0;
-    const done = [];
-    for (const e of cur.plan.events || []) (e.payments || []).forEach((p, k) => { if (p.claim && !p.paid && seen.has(EV.claimKey(e, k))) { p.paid = true; done.push(`${e.label} #${k + 1}`); } });
-    if (!done.length) return 0;
+    const done = [], linked = [];
+    for (const e of cur.plan.events || []) (e.payments || []).forEach((p, k) => {
+      const tx = p.claim && seen.get(EV.claimKey(e, k));
+      if (!tx || (p.paid && ids.has(p.tx))) return;
+      (p.paid ? linked : done).push(`${e.label} #${k + 1}`);
+      Object.assign(p, { paid: true, tx });
+    });
+    if (!done.length && !linked.length) return 0;
     const base = cur.savedAt; cur.savedAt = new Date().toISOString();
-    try { await io.call('PUT', '/api/data/plans/events', cur, { headers: base ? { 'If-Match': base } : {} }); io.log(`marked paid: ${done.join(', ')}`); return done.length; }
+    try { await io.call('PUT', '/api/data/plans/events', cur, { headers: base ? { 'If-Match': base } : {} }); if (done.length) io.log(`marked paid: ${done.join(', ')}`); return done.length; }
     catch (e) { if (e.status !== 409) throw e; }
   }
   return 0;

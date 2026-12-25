@@ -23,7 +23,7 @@ const ADDED = { 'by?': 'string', 'on?': 'day' };
 const EVENT_SHAPE = {
   id: 'string', label: 'string', date: 'month or day', amount: 'number', applies: APPLIES,
   'months?': 'number', 'note?': 'string', 'kind?': { oneOf: ['in', 'out'] }, 'match?': ['string'], 'from?': 'day', 'to?': 'day',
-  'payments?': [{ date: 'day', amount: 'number', 'paid?': 'boolean', 'payback?': PAYBACK, 'claim?': CLAIM }],
+  'payments?': [{ date: 'day', amount: 'number', 'paid?': 'boolean', 'tx?': 'string', 'payback?': PAYBACK, 'claim?': CLAIM }],
   'payback?': PAYBACK, 'expense?': 'string', 'envelope?': 'boolean', 'happens?': HAPPENS, 'claim?': CLAIM,
   'purchases?': [{ date: 'day', amount: 'number', 'key?': 'string', 'tx?': 'string' }],
   'reimbursed?': { 'from?': 'string', amount: 'number' }, 'source?': 'string', 'agency?': 'string', 'carried?': { '*': { 'received?': 'boolean', 'spentBefore?': 'number' } }, 'added?': ADDED,

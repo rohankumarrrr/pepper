@@ -45,6 +45,7 @@ function keyFor(t, catMap) {
   if (to === 'events') return { key: 'events/' + name, month: 'events' };
   return { key: to };
 }
+const PAID_LATE_DAYS = 45;
 function claimsOf(events) {
   const pattern = n => { if (!n) return null; try { return new RegExp(n, 'i'); } catch (err) { return { test: s => s.toLowerCase().includes(String(n).toLowerCase()) }; } };
   const one = (c, key, from, amount, once) => ({ key, category: c.category || null, name: pattern(c.name), min: c.min != null ? +c.min : null, max: c.max != null ? +c.max : null,
@@ -53,16 +54,26 @@ function claimsOf(events) {
   for (const e of (events || []).filter(x => x && !x.archived && !x.expense)) {
     const pays = Array.isArray(e.payments) ? e.payments : [];
     if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.claimFrom(e), Math.abs(+e.amount || 0), false));
-    pays.forEach((p, k) => { if (p && p.claim && typeof p.claim === 'object' && !p.paid) out.push(one(Object.assign({ category: e.claim && e.claim.category }, p.claim), EV.claimKey(e, k), p.claim.from || dstr(dnum(EV.day(p.date)) - 10), Math.abs(+p.amount || 0), true)); });
+    const claims = p => !!(p && p.claim && typeof p.claim === 'object'), opens = p => p.claim.from || dstr(dnum(EV.day(p.date)) - 10);
+    pays.forEach((p, k) => {
+      if (!claims(p)) return;
+      const next = pays.filter(q => claims(q) && opens(q) > opens(p)).map(q => dstr(dnum(opens(q)) - 1));
+      const until = p.paid ? { to: [p.claim.to, dstr(dnum(EV.day(p.date)) + PAID_LATE_DAYS), ...next].filter(Boolean).sort()[0] } : {};
+      out.push(Object.assign(one(Object.assign({ category: e.claim && e.claim.category }, p.claim, until), EV.claimKey(e, k), opens(p), Math.abs(+p.amount || 0), true), p.paid ? { paid: true, tx: p.tx } : {}));
+    });
   }
-  return out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+  return out.sort((a, b) => !!a.paid - !!b.paid || (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 }
+const itsAmount = (t, c) => c.min != null || c.max != null || Math.abs(+t.amount - c.amount) <= Math.max(1, c.amount * 0.05);
 function assignClaims(transactions, claims) {
   const out = {}, got = new Map();
   const spend = (transactions || []).filter(t => t.transaction_id && !t.plaid_deleted && +t.amount > 0)
     .sort((a, b) => (String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : a.transaction_id < b.transaction_id ? -1 : 1));
+  const rows = new Map(spend.map(t => [t.transaction_id, t]));
+  for (const c of claims || []) if (rows.has(c.tx)) { out[c.tx] = c.key; got.set(c, +rows.get(c.tx).amount); }
   for (const t of spend) for (const c of claims || []) {
-    if ((c.once ? got.get(c) > 0 : (got.get(c) || 0) >= c.amount - 0.5) || !claimed(t, c)) continue;
+    if (out[t.transaction_id]) break;
+    if ((c.once ? got.get(c) > 0 : (got.get(c) || 0) >= c.amount - 0.5) || !claimed(t, c) || (c.paid && !itsAmount(t, c))) continue;
     out[t.transaction_id] = c.key; got.set(c, (got.get(c) || 0) + +t.amount);
     break;
   }
