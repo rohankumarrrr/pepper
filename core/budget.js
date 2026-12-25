@@ -59,6 +59,8 @@ function lineOf(row, period) {
     if ((r.match || []).includes(row.key) && row.date >= (r.from || period.start) && row.date <= (r.to || period.end)) return 'reserve:' + r.id;
     if (r.payback && r.payback.into === row.key) return 'reserve:' + r.id;
   }
+  const claims = (period.reserves || []).find(r => (r.claimKeys || []).includes(row.key));
+  if (claims) return 'reserve:' + claims.id;
   if (row.key.indexOf('events/') === 0) return 'oneTime';
   return row.key;
 }

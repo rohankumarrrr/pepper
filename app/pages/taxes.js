@@ -149,7 +149,7 @@ function heroHTML(ctx, r, y, I, list, sync) {
         <p class="lbl">${net >= 0 ? 'Coming back' : 'To pay'} for ${y}</p>
         <p class="figx">${U.fig(Math.abs(net))}</p>
         <p class="tax-line">${open ? U.badge(`${open} to confirm`, 'warn') : U.badge('Every input confirmed', 'good')}<span class="sub">${out.length ? `${out.map(x => x.name).join(' and ')} not included` : net >= 0 && R.some(x => x.v <= -0.5) ? `After what you owe: ${R.filter(x => x.v <= -0.5).map(x => `${x.name} ${U.money(-x.v, 0)}`).join(', ')}` : r.typedFederal != null || !(f.aotc > 0) ? 'Every return you file' : withAotc ? `Includes a ${U.money(f.aotc, 0)} education credit` : `${U.signed(r.net.withAOTC, 0)} with the education credit`}</span></p>
-        ${sync ? `<p class="tax-line">${U.badge(sync.typed ? 'Plan has a figure you typed' : 'Plan has an older estimate', 'info')}<button type="button" class="btn sm out" data-tx-sync>${sync.typed ? 'Use the estimate' : 'Update plan'}</button></p>` : ''}
+        ${sync ? `<p class="tax-line">${U.badge(`Plan has ${sync.typed || 'an older estimate'}`, 'info')}<button type="button" class="btn sm out" data-tx-sync>${sync.typed ? 'Use the estimate' : 'Update plan'}</button></p>` : ''}
       </div>
       ${lands ? `<div class="tax-hero-b"><p class="lbl">When it lands</p>${lands}</div>` : ''}
     </div>

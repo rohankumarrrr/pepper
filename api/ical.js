@@ -129,7 +129,7 @@ function view(P, upcoming) {
         moneyDays.map((m, i) => { const s = spanOf(m.date, e.months); return s ? `${flow(m.amount)} ${MONTH.test(m.date) ? `in ${monthOf(m.date)}` : `on ${when(s.start)}`}${doneText(status[i])}.` : null; }).filter(Boolean).join(' '),
         payback(e.payback), note] });
     }
-    const windowed = !pays && DAY.test(e.from || '') && DAY.test(e.to || '') && e.to >= e.from ? { start: e.from, end: e.to } : null;
+    const { from, to: last } = EV.windowOf(e), windowed = !pays && DAY.test(from || '') && DAY.test(last || '') && last >= from ? { start: from, end: last } : null;
     moneyDays.forEach((m, i) => {
       const s = windowed || spanOf(m.date, e.months);
       if (!s || !status[i].open) return;

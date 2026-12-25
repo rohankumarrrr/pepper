@@ -48,10 +48,10 @@ function makeDom(onScript, absent, cookie, pressable) {
     const lastHeard = {}, drawn = { html: null, controls: [] };
     const held = c => { if (c && typeof c === 'object') c.leave = () => { store.children = store.children.filter(x => x !== c); if (c.id) added.delete('#' + c.id); }; return place(c); };
     const controls = sel => {
-      const by = pressable && /^\[data-([\w-]+)\]$/.exec(sel);
+      const by = pressable && /^(\w*)\[data-([\w-]+)(?:="([^"]*)")?\]$/.exec(sel);
       if (!by) return [];
       if (drawn.html !== store.innerHTML) Object.assign(drawn, { html: store.innerHTML, controls: controlsIn(String(store.innerHTML), el) });
-      return drawn.controls.filter(c => camel(by[1]) in c.dataset);
+      return drawn.controls.filter(c => camel(by[2]) in c.dataset && (!by[1] || c.tagName === by[1].toUpperCase()) && (by[3] == null || c.dataset[camel(by[2])] === by[3]));
     };
     const classList = { add() {}, remove() {}, toggle() {}, contains() { return false; }, replace() {} };
     const fns = {

@@ -3,11 +3,19 @@
 
 const day = d => (String(d).length === 7 ? d + '-01' : String(d).slice(0, 10));
 const claimKey = (e, k) => { const key = 'events/' + String(e.label).replace(/\s*[,\r\n]+\s*/g, ' ').trim(); return k == null ? key : `${key} #${k + 1}`; };
+const monthEnd = d => (/^\d{4}-\d{2}$/.test(d || '') ? new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).toISOString().slice(0, 10) : null);
+function windowOf(e) {
+  const first = day(e.date), last = monthEnd(e.date) || first, reaches = !e.expense && !!e.date;
+  return Object.assign({}, e.from ? { from: reaches && e.from > last ? first : e.from } : {}, e.to ? { to: reaches && e.to < first ? last : e.to } : {});
+}
 function lastDay(e) {
-  if (/^\d{4}-\d{2}-\d{2}$/.test(e.to || '')) return e.to;
-  const d = String(e.date || '');
-  if (!/^\d{4}-\d{2}$/.test(d)) return null;
-  return new Date(Date.UTC(+d.slice(0, 4), +d.slice(5, 7), 0)).toISOString().slice(0, 10);
+  const { to } = windowOf(e);
+  return /^\d{4}-\d{2}-\d{2}$/.test(to || '') ? to : monthEnd(e.date);
+}
+const goesOut = e => +e.amount < 0 || (+e.amount === 0 && e.kind !== 'in');
+function typeAmount(e, amount, direction) {
+  const out = direction ? direction === 'out' : +amount ? amount < 0 : goesOut(e);
+  return Object.assign(e, { amount: (out ? -Math.abs(amount) : Math.abs(amount)) || 0, kind: out ? 'out' : 'in' });
 }
 
 function applies(e, path) {
@@ -82,9 +90,8 @@ const heldAcross = e => !!(e.envelope && e.expense && e.from && e.to);
 function forPeriod(period, events, path, today) {
   const carried = Object.fromEntries((events || []).filter(e => e.carried).map(e => [e.id, e.carried[period.id]])), notesOf = id => Object.assign({}, carried[id], (period.eventNotes || {})[id]), order = new Map((events || []).map((e, k) => [e.id, k]));
   const inside = between((events || []).filter(e => !heldAcross(e)), period.start, period.end, path, today);
-  const out = e => +e.amount < 0 || (+e.amount === 0 && e.kind !== 'in');
   const merged = [];
-  for (const e of inside.filter(out)) {
+  for (const e of inside.filter(goesOut)) {
     const m = e.payment && merged.find(x => x.payment && x.parent === e.parent);
     if (m) {
       m.amount = +m.amount + +e.amount; if (day(e.date) > day(m.date)) m.date = e.date;
@@ -97,14 +104,14 @@ function forPeriod(period, events, path, today) {
   const keysOf = e => (e.expense ? [] : e.claim && !e.payment ? [claimKey(e)] : e.payKeys || []);
   const reserves = merged.map(e => Object.assign({
     id: e.id, label: e.label, date: day(e.date), total: Math.round(-(+e.amount) * 100) / 100, spentBefore: 0, match: (e.match || []).concat(keysOf(e)), event: true, note: e.note,
-  }, e.from ? { from: e.from } : {}, e.to ? { to: e.to } : {}, !e.expense && !e.payment && lastDay(e) ? { until: lastDay(e) } : {}, keysOf(e).length ? { claimKeys: keysOf(e) } : {}, e.expense ? { expense: e.expense } : {}, heldAcross(e) ? { envelope: true } : {}, e.payback ? { payback: e.payback } : {}, e.reimbursed ? { reimbursed: e.reimbursed } : {},
+  }, windowOf(e), !e.expense && !e.payment && lastDay(e) ? { until: lastDay(e) } : {}, keysOf(e).length ? { claimKeys: keysOf(e) } : {}, e.expense ? { expense: e.expense } : {}, heldAcross(e) ? { envelope: true } : {}, e.payback ? { payback: e.payback } : {}, e.reimbursed ? { reimbursed: e.reimbursed } : {},
     e.purchases ? { purchases: e.purchases.filter(p => p.date >= period.start && p.date <= period.end) } : {}, notesOf(e.id)));
-  const incoming = inside.filter(e => !out(e)).map(e => Object.assign({
+  const incoming = inside.filter(e => !goesOut(e)).map(e => Object.assign({
     id: e.id, label: e.label, date: day(e.date), amount: +e.amount, received: false, event: true,
   }, e.expense ? { expense: e.expense } : {}, e.agency ? { agency: e.agency } : {}, notesOf(e.id)));
   return { reserves, incoming };
 }
 
-const api = { day, claimKey, applies, slices, between, forDecision, fromDecision, forPeriod };
+const api = { day, claimKey, windowOf, goesOut, typeAmount, applies, slices, between, forDecision, fromDecision, forPeriod };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Events = api;
 })(typeof window !== 'undefined' ? window : globalThis);

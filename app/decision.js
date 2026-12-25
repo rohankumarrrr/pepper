@@ -655,7 +655,8 @@ function readInput(el) {
 }
 function applyPath(path, v) {
   if (v === undefined || locked(path)) return false;
-  setIn(plan, path, v);
+  const typed = path.match(/^events\.(\d+)\.amount$/);
+  if (typed) window.Events.typeAmount(plan.events[+typed[1]], v); else setIn(plan, path, v);
   if (/\.housing\.type$/.test(path)) setIn(plan, path.replace(/type$/, 'roommates'), D.DEFAULT_ROOMMATES[v] || 0);
   if (/^events\./.test(path)) eventsChanged();
   return true;

@@ -36,6 +36,8 @@ const OWNED = [
   { what: 'how a year’s IRA money goes in (straight to the Roth IRA, or as a backdoor Roth) and what it’s called', owner: 'core/tax.js', use: 'Tax.iraRoute (label, name, why, steps), on each simulated year’s iraRoute', pattern: /[Bb]ackdoor Roth|Roth IRA[^;]*\.ira\b/ },
   { what: 'how old Pepper’s figures are, and why', owner: 'core/overview.js', use: 'Overview.figuresAge (since, old, failing, title, why, detail), on API.pullsOf’s answer', pattern: /figures are from\b|\bnow\w*(?:\(\))?\s*-\s*[^;]*\bgoodAt\b/ },
   { what: 'what’s still to come of money you expect, such as a month’s pay with one of its two checks in', owner: 'core/budget.js', use: 'Budget.stillToCome (and Budget.checksToCome for which checks)', pattern: /\.amount\b[^,;]*-\s*\(?(?:\w+\.)+receivedSoFar\b|!\s*\w+\.received\b[^;]*\.amount\b/ },
+  { what: 'an amount typed for an event, and the mark that says it was typed', owner: 'core/events.js', use: 'Events.typeAmount', pattern: /\be\.(?:kind|amount) = / },
+  { what: 'the days an event’s money can move on', owner: 'core/events.js', use: 'Events.windowOf (from, to)', pattern: /\be\.(?:from|to) \|\| / },
 ];
 const source = () => execFileSync('git', ['ls-files', '-co', '--exclude-standard', '--', '*.js', '*.mjs', '*.html'], { cwd: root, encoding: 'utf8' }).split('\n')
   .filter(f => f && fs.existsSync(path.join(root, f)) && !/^tests\//.test(f));

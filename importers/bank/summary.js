@@ -51,7 +51,7 @@ function claimsOf(events) {
   const out = [];
   for (const e of (events || []).filter(x => x && !x.archived && !x.expense)) {
     const pays = Array.isArray(e.payments) ? e.payments : [];
-    if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.day(e.from || e.date), Math.abs(+e.amount || 0), false));
+    if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.windowOf(e).from || EV.day(e.date), Math.abs(+e.amount || 0), false));
     pays.forEach((p, k) => { if (p && p.claim && typeof p.claim === 'object' && !p.paid) out.push(one(Object.assign({ category: e.claim && e.claim.category }, p.claim), EV.claimKey(e, k), EV.day(p.date), Math.abs(+p.amount || 0), true)); });
   }
   return out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));

@@ -1,6 +1,8 @@
 (function (root) {
 'use strict';
 
+const Ev = typeof module !== 'undefined' && module.exports && typeof require === 'function' ? require('./events.js') : root.Events;
+
 const TAX = {
   fed: { brackets: [12400, 50400, 105700, 201775, 256225, 640600], rates: [.10, .12, .22, .24, .32, .35, .37], std: 16100 },
   ssBase: { 2026: 184500, 2027: 192300 },
@@ -283,9 +285,9 @@ function ledgerEvents(result) {
     r.owes ? { date: `${y + 1}-04-15`, from: `${y + 1}-02-15`, to: `${y + 1}-04-15`, claim: { name: payeePattern(r.key, alone) } } : { date: `${y + 1}-03` },
     { amount: r.owes ? -r.amount : r.amount, applies: 'both', note: noteOf(r) + (k === 0 && missing.length ? ` ${missing.join(' and ')} isn’t in it: Pepper doesn’t estimate that return.` : '') }));
 }
-const PEPPERS_OWN = { label: /^\d{4} [A-Za-z+ ]+ tax (?:refund|due) \(estimate/, note: /^(?:From taxes\/|NY tax |NJ resident tax |The figure you typed in for )/, date: /^\d{4}-(?:03|04|04-15)$/ };
-const typedIn = (e, f) => (f === 'amount' ? !!e.kind : !!e[f] && !PEPPERS_OWN[f].test(e[f]));
-const sameWay = (a, b) => (+a.amount < 0) === (+b.amount < 0);
+const PEPPERS_OWN = { label: /^\d{4} [A-Za-z+ ]+ tax (?:refund|due) \(estimate/, note: /^(?:From taxes\/|NY tax |NJ resident tax |The figure you typed in for )/ }, OWN_DATE = { in: /^\d{4}-03$/, out: /^\d{4}-04(?:-15)?$/ };
+const typedIn = (e, f) => (f === 'amount' ? !!e.kind : !!e[f] && !(f === 'date' ? OWN_DATE[Ev.goesOut(e) ? 'out' : 'in'] : PEPPERS_OWN[f]).test(e[f]));
+const sameWay = (a, b) => Ev.goesOut(a) === Ev.goesOut(b);
 function followed(want, had, extra, reset) {
   const out = Object.assign({}, had, want, extra, had.applies !== undefined ? { applies: had.applies } : {});
   for (const f of ['from', 'to', 'claim']) if (!(f in want)) delete out[f];

@@ -105,6 +105,23 @@ test('a reserve knows the last day its money can move: its `to`, or a month-date
   assert.strictEqual(Ev.forPeriod({ start: '2028-02-01', end: '2028-02-29' }, list, {}).reserves.find(r => r.id === 'monitor').until, '2028-02-29', 'a leap year’s February');
 });
 
+test('the days an event’s money can move on reach the day it’s set for, and a plan keeps its own', () => {
+  const tax = more => Ev.windowOf(Object.assign({ date: '2027-04-15', from: '2027-02-15', to: '2027-04-15' }, more));
+  assert.deepStrictEqual(tax(), { from: '2027-02-15', to: '2027-04-15' });
+  assert.deepStrictEqual(tax({ date: '2027-04' }), { from: '2027-02-15', to: '2027-04-15' }, 'a month it’s already in');
+  assert.deepStrictEqual(tax({ date: '2027-05-10' }), { from: '2027-02-15', to: '2027-05-10' });
+  assert.deepStrictEqual(tax({ date: '2028-02' }), { from: '2027-02-15', to: '2028-02-29' });
+  assert.deepStrictEqual(tax({ date: '2027-01-06' }), { from: '2027-01-06', to: '2027-04-15' });
+  assert.deepStrictEqual(tax({ date: '2027-05-10', expense: 'trip' }), { from: '2027-02-15', to: '2027-04-15' });
+  assert.deepStrictEqual([tax({ date: undefined }), Ev.windowOf({ date: '2027-05-10' })], [{ from: '2027-02-15', to: '2027-04-15' }, {}]);
+});
+
+test('a typed amount says which way it goes, and a typed 0 keeps the way it went', () => {
+  const typed = (e, v, dir) => { const { amount, kind } = Ev.typeAmount(Object.assign({ id: 'x' }, e), v, dir); return [amount, kind]; };
+  assert.deepStrictEqual([typed({ amount: 520 }, 900), typed({ amount: 520 }, -40), typed({ amount: -300 }, 260, 'out')], [[900, 'in'], [-40, 'out'], [-260, 'out']]);
+  assert.deepStrictEqual([typed({ amount: 520 }, 0), typed({ amount: -300 }, 0), typed({ amount: 0, kind: 'in' }, 0), typed({ amount: 0, kind: 'out' }, 0)], [[0, 'in'], [0, 'out'], [0, 'in'], [0, 'out']]);
+});
+
 test('an event that claims its purchase counts it: its reserve watches the key the importer files it under', () => {
   const e = { id: 'bk', label: 'Harvest Tour, Main Hall (Denver)', date: '2026-11-03', amount: -120, applies: 'all', claim: { category: 'Gifts', name: 'sam' } };
   const r = Ev.forPeriod({ start: '2026-11-01', end: '2026-11-30' }, [e, { id: 'p', label: 'Plain', date: '2026-11-04', amount: -5, applies: 'all', match: ['events/Reunion'] }], {}).reserves;

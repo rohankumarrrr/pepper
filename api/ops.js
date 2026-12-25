@@ -287,7 +287,7 @@ const OPS = [
   },
   {
     name: 'edit_event', kind: 'proposal', title: 'Change an event',
-    description: 'Changes an event in the shared list (its label, date, amount, months or note). Waits for the owner to apply it on Pepper\'s Activity page. Events made by a planned expense change through the expense instead. The day it takes place (for the calendar) is set_happens, which changes nothing in the plan and applies at once.',
+    description: 'Changes an event in the shared list (its label, date, amount, months or note). Waits for the owner to apply it on Pepper\'s Activity page. An amount of 0 keeps the event on the list and counts nothing for it. An event with its own list of payments counts those, whatever its amount. On a tax refund or payment, an amount set here stays when the estimate moves, until the estimate turns from a refund into money owed, the other way round, or to $0. Events made by a planned expense change through the expense instead. The day it takes place (for the calendar) is set_happens, which changes nothing in the plan and applies at once.',
     inputSchema: { type: 'object', properties: Object.assign({ id: { type: 'string', description: 'The event id (the plans tool lists them)' } }, EVENT_ARGS), required: ['id'] },
     prepare: docOp('plans/events', (doc, a) => {
       const e = eventIn(doc, a.id), before = clone(e), detail = [];
@@ -296,9 +296,9 @@ const OPS = [
       set('label', str(a.label, 'label', 80), 'Label');
       set('date', date(a.date, 'date', false, true), 'Date');
       if (a.amount != null || a.direction != null) {
-        const amt = a.amount != null ? num(a.amount, 'amount', 0.01, 100000, true) : Math.abs(+e.amount || 0);
-        const dir = oneOf(a.direction, 'direction', ['out', 'in'], +e.amount < 0 ? 'out' : 'in');
-        set('amount', dir === 'out' ? -amt : amt, 'Amount (negative is money out)'); e.kind = dir;
+        const amt = a.amount != null ? num(a.amount, 'amount', 0, 100000, true) : Math.abs(+e.amount || 0);
+        EV.typeAmount(e, amt, oneOf(a.direction, 'direction', ['out', 'in'], EV.goesOut(e) ? 'out' : 'in'));
+        if (e.amount !== before.amount) detail.push(`Amount (negative is money out): ${show(before.amount)} → ${show(e.amount)}`);
       }
       if (a.months != null) set('months', Math.round(num(a.months, 'months', 1, 24)), 'Months');
       set('note', str(a.note, 'note', 500), 'Note');

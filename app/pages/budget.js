@@ -524,7 +524,7 @@ function openPanel(ctx, bc, M, o) {
     edit(E => E.field(p, f, f === 'cashGoal' && inp.value === '' ? null : inp.type === 'number' ? num(inp.value) || 0 : inp.value));
   }));
   const row = o.kind === 'inc' ? A.incoming[o.key] : o.kind === 'res' ? A.reserves[o.key] : null, sign = o.kind === 'res' ? -1 : 1;
-  body.querySelectorAll('input[data-p="row"]').forEach(inp => inp.addEventListener('change', () => edit(E => E.row(p, row, inp.dataset.k, inp.type === 'number' ? num(inp.value) || 0 : inp.value, sign))));
+  body.querySelectorAll('input[data-p="row"]').forEach(inp => inp.addEventListener('change', () => edit(E => E.row(p, row, inp.dataset.k, inp.type === 'number' ? num(inp.value) : inp.value, sign))));
   const btn = (k, fn) => body.querySelectorAll(`[data-p="${k}"]`).forEach(b => b.addEventListener('click', () => fn(b)));
   btn('received', b => edit(E => E.row(p, row, 'received', b.getAttribute('aria-checked') !== 'true', 1)));
   btn('remove', () => edit(E => E.remove(p, row, o.kind === 'res'), true));
