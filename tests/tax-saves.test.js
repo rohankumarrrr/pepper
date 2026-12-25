@@ -366,8 +366,8 @@ test('followed figures are right on every page and in the connector with nothing
     await investmentsButton(R, '[data-iv-div]');
     const sheet = String(R.dom.getSel('#hub-insp-body').innerHTML);
     assert.ok(sheet.includes('Taxes use this') && sheet.includes(U.money(said.estimate.federal.qualifiedDividends, 0)), `${when}: Investments`);
-    const refund = R.H.S.events.find(e => e.id === 'tr');
-    assert.strictEqual(refund.amount, Math.round(said.estimate.chosenFederalRefund + said.estimate.newYork.refund), `${when}: the plan’s refund`);
+    const back = R.H.S.events.filter(e => e.source === 'taxes/2026').reduce((a, e) => a + e.amount, 0);
+    assert.strictEqual(back, Math.round(said.estimate.chosenFederalRefund + said.estimate.newYork.refund), `${when}: the plan’s refund`);
     return said.estimate.federal.interest;
   };
   const before = await agree('on opening');

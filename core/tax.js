@@ -252,35 +252,78 @@ function withoutPlanned(I) {
   return out;
 }
 
-const refundParts = result => [['federal', result.chosenFederalRefund]]
-  .concat(result.newYork ? [['NY', result.newYork.refund]] : [], (result.otherStates || []).filter(s => s.refund != null).map(s => [s.state, s.refund]));
-const LEDGER_IDS = ['tr', 'tnj'];
-const TAX_PAYEES = { federal: '\\birs\\b|us ?treas|usataxpymt', NY: 'nys dtf|nys tax' }, STATE_PAYEE = 'dept?\\.? of rev|department of revenue|franchise tax|comptroller';
+function returns(result) {
+  const all = [{ key: 'federal', refund: result.chosenFederalRefund }]
+    .concat(result.newYork ? [{ key: 'NY', refund: result.newYork.refund }] : [], (result.otherStates || []).filter(s => s.refund != null).map(s => ({ key: s.state, refund: s.refund })));
+  for (const same of [all.filter(r => r.refund >= 0), all.filter(r => r.refund < 0)]) wholeDollars(same);
+  return all.concat(result.newJersey ? [{ key: 'NJ', dollars: -Math.round(result.newJersey.balanceDue || 0) }] : []).filter(r => r.dollars)
+    .map(r => ({ key: r.key, name: STATE_NAMES[r.key] || 'federal', payee: STATE_NAMES[r.key] || 'the IRS', owes: r.dollars < 0, amount: Math.abs(r.dollars) }));
+}
+function wholeDollars(list) {
+  let left = Math.round(list.reduce((a, r) => a + r.refund, 0));
+  for (const r of list) left -= (r.dollars = Math.floor(r.refund));
+  for (const r of list.slice().sort((a, b) => (b.refund - b.dollars) - (a.refund - a.dollars)).slice(0, left)) r.dollars++;
+}
+const RETURN_KEYS = ['federal'].concat(Object.keys(STATE_NAMES)), ledgerId = key => ({ federal: 'tr', NJ: 'tnj' }[key] || `tax-${key.toLowerCase()}`);
+const LEDGER_IDS = RETURN_KEYS.map(ledgerId), returnOf = id => RETURN_KEYS[LEDGER_IDS.indexOf(id)] || null;
+const AGENCY = { federal: /\birs\b|\bus ?treas|usataxpymt/i, NY: /\bnys|new york state|\bny (?:state|dept|tax)/i, NJ: /\bnj|new jersey/i };
+const TAX_REFUND = /\birs\b|\btreas(?:ury)?\b|\btax ref|taxr(?:ef|fd)/i, isRefund = d => d.kind === 'tax' || TAX_REFUND.test(d.name || '');
+const agencyIn = (text, keys) => ['federal', 'NY', 'NJ'].concat(keys || []).find(k => (AGENCY[k] || new RegExp(`\\b${k}\\b|${STATE_NAMES[k]}`, 'i')).test(text || '')) || null;
+const TAX_PAYEES = { federal: '\\birs\\b|us ?treas|usataxpymt', NY: 'nys dtf|nys tax', NJ: 'nj ?div|nj ?tax|new jersey|state of nj' }, ANY_STATE = 'dept?\\.? of rev|department of revenue|franchise tax|comptroller';
+const payeePattern = (key, alone) => TAX_PAYEES[key] || `\\b${key} (?:state|st|dept|dep|div|tax|rev)\\b|${STATE_NAMES[key]}.*(?:\\brev|\\btax\\b)|(?:\\brev|\\btax\\b).*${STATE_NAMES[key]}${alone ? `|${ANY_STATE}` : ''}`;
 function ledgerEvents(result) {
-  const y = result.year, $ = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
-  const withAotc = result.net.usedInLedger === 'withAOTC' && result.typedFederal == null, parts = refundParts(result);
-  const names = parts.map(p => p[0]).join(' + '), back = Math.round(parts.reduce((a, p) => a + p[1], 0)), owes = back < 0;
-  const missing = (result.otherStates || []).filter(s => s.refund == null).map(s => s.name);
-  const due = { date: `${y + 1}-04`, from: `${y + 1}-02-15`, to: `${y + 1}-04-15` };
-  const out = [Object.assign({ id: 'tr', label: `${y} ${names} tax ${owes ? 'due' : 'refund'} (estimate${withAotc ? ' with the AOTC' : ''})` }, owes ? Object.assign({}, due, { claim: { name: [...new Set(parts.map(([n]) => TAX_PAYEES[n] || STATE_PAYEE))].join('|') } }) : { date: `${y + 1}-03` }, { amount: back, applies: 'both',
-    note: `From taxes/${y}/estimate.json: ${parts.map(([n, v]) => `${n} ${$(v)}`).join(' + ')}.${withAotc || !(result.federal.aotc > 0) ? '' : ` The AOTC would add ${$(result.federal.aotc)} once eligibility is confirmed.`}${missing.length ? ` ${missing.join(' and ')} isn’t in it: Pepper doesn’t estimate that return.` : ''}` })];
-  if (result.newJersey) {
-    const nj = result.newJersey, comesBack = nj.balanceDue < 0;
-    out.push(Object.assign({ id: 'tnj', label: `${y} NJ tax ${comesBack ? 'refund' : 'due'} (estimate)` }, comesBack ? { date: `${y + 1}-03` } : Object.assign({}, due, { claim: { name: 'nj ?div|nj ?tax|new jersey|state of nj' } }), { amount: -Math.round(nj.balanceDue), applies: 'both',
-      note: `NJ resident tax ${$(nj.tax)}${nj.creditForNY ? ` minus a ${$(nj.creditForNY)} credit for NY tax` : ''}. ${nj.withheld ? `${$(nj.withheld)} was withheld for NJ.` : 'Nothing was withheld for NJ.'}` }));
-  }
+  const y = result.year, $ = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US'), list = returns(result);
+  const withAotc = result.net.usedInLedger === 'withAOTC' && result.typedFederal == null, NY = result.newYork, NJ = result.newJersey;
+  const missing = (result.otherStates || []).filter(s => s.refund == null).map(s => s.name), alone = list.filter(r => r.owes && !TAX_PAYEES[r.key]).length === 1;
+  const noteOf = r => (r.key === 'federal' ? `From taxes/${y}/estimate.json.${withAotc || !(result.federal.aotc > 0) ? '' : ` The AOTC would add ${$(result.federal.aotc)} once eligibility is confirmed.`}`
+    : r.key === 'NY' && NY ? `NY tax ${$(NY.tax)}, with ${$(NY.withheld)} withheld for NY.`
+      : r.key === 'NJ' && NJ ? `NJ resident tax ${$(NJ.tax)}${NJ.creditForNY ? ` minus a ${$(NJ.creditForNY)} credit for NY tax` : ''}. ${NJ.withheld ? `${$(NJ.withheld)} was withheld for NJ.` : 'Nothing was withheld for NJ.'}`
+        : `The figure you typed in for ${r.name}.`);
+  return list.map((r, k) => Object.assign({ id: ledgerId(r.key), agency: r.key, label: `${y} ${r.key} tax ${r.owes ? 'due' : 'refund'} (estimate${withAotc && r.key === 'federal' ? ' with the AOTC' : ''})` },
+    r.owes ? { date: `${y + 1}-04-15`, from: `${y + 1}-02-15`, to: `${y + 1}-04-15`, claim: { name: payeePattern(r.key, alone) } } : { date: `${y + 1}-03` },
+    { amount: r.owes ? -r.amount : r.amount, applies: 'both', note: noteOf(r) + (k === 0 && missing.length ? ` ${missing.join(' and ')} isn’t in it: Pepper doesn’t estimate that return.` : '') }));
+}
+const PEPPERS_OWN = { label: /^\d{4} [A-Za-z+ ]+ tax (?:refund|due) \(estimate/, note: /^(?:From taxes\/|NY tax |NJ resident tax |The figure you typed in for )/, date: /^\d{4}-(?:03|04|04-15)$/ };
+const typedIn = (e, f) => (f === 'amount' ? !!e.kind : !!e[f] && !PEPPERS_OWN[f].test(e[f]));
+const sameWay = (a, b) => (+a.amount < 0) === (+b.amount < 0);
+function followed(want, had, extra, reset) {
+  const out = Object.assign({}, had, want, extra, had.applies !== undefined ? { applies: had.applies } : {});
+  for (const f of ['from', 'to', 'claim']) if (!(f in want)) delete out[f];
+  for (const f of ['label', 'note']) if (typedIn(had, f)) out[f] = had[f];
+  if (reset || !sameWay(want, had)) { delete out.kind; return out; }
+  for (const f of ['date', 'amount']) if (typedIn(had, f)) out[f] = had[f];
   return out;
 }
-function applyLedgerEvents(plan, result, extra) {
-  const events = plan.events || (plan.events = []), want = ledgerEvents(result), kept = new Set(want.map(w => w.id));
+function splitCombined(old, want, periodNotes, aloneNJ) {
+  const within = want.filter(w => !(w.agency === 'NJ' && aloneNJ)), parts = within.filter(w => sameWay(w, old)), sum = list => list.reduce((a, w) => a + w.amount, 0), out = new Map();
+  const whole = +old.amount - sum(within.filter(w => !sameWay(w, old))), all = sum(parts);
+  let left = whole, before = 0;
+  parts.forEach((w, k) => {
+    const share = k === parts.length - 1 ? left : round(whole * w.amount / all), had = Object.assign({}, old, { amount: round(share) });
+    left -= share;
+    if (w.id !== old.id) { delete had.label; delete had.note; }
+    if (k === 0 && w.amount < 0 && !typedIn(old, 'label') && old.label !== w.label) had.match = [...new Set((old.match || []).concat(`events/${old.label}`))];
+    if (w.id !== old.id) {
+      const notes = Object.entries(periodNotes || {}).map(([id, n]) => [id, Object.assign({}, n, n.spentBefore ? { spentBefore: Math.max(0, n.spentBefore - before) } : {})]);
+      if (notes.length) had.carried = Object.fromEntries(notes);
+    }
+    before += Math.abs(w.amount);
+    out.set(w.id, had);
+  });
+  return out;
+}
+function applyLedgerEvents(plan, result, extra, o) {
+  const { periodNotes, reset } = o || {}, events = plan.events || (plan.events = []), want = ledgerEvents(result), kept = new Set(want.map(w => w.id));
+  const old = events.find(e => e.id === 'tr' && !e.agency), split = old && old.source === (extra || {}).source ? splitCombined(old, want, periodNotes, !!result.newJersey) : null;
   for (let k = events.length - 1; k >= 0; k--) if (LEDGER_IDS.includes(events[k].id) && !kept.has(events[k].id)) events.splice(k, 1);
   for (const w of want) {
-    const ev = Object.assign({}, w, extra), k = events.findIndex(e => e.id === ev.id);
-    if (k >= 0) { for (const f of ['from', 'to', 'claim']) if (!(f in ev)) delete events[k][f]; Object.assign(events[k], ev); } else events.push(ev);
+    const k = events.findIndex(e => e.id === w.id), had = (split && split.get(w.id)) || (k >= 0 && events[k] !== old && events[k].source === (extra || {}).source ? events[k] : {});
+    const next = followed(w, Object.assign({ amount: w.amount }, had), extra, reset);
+    if (k >= 0) events[k] = next; else events.push(next);
   }
   return plan;
 }
 
-const api = { TAX, WORK_STATES, workState, ownRate, NO_WAGE_TAX, STATE_NAMES, RETURN_RULES, LEDGER_IDS, statesOf, refundParts, progressive, idxF, fedStd, ssBase, k401Limit, limit415, hsaLimit, iraLimit, iraRoute, nyTax, annualTax, investRates, estimateReturn, withoutPlanned, ledgerEvents, applyLedgerEvents };
+const api = { TAX, WORK_STATES, workState, ownRate, NO_WAGE_TAX, STATE_NAMES, RETURN_RULES, LEDGER_IDS, statesOf, returns, returnOf, typedIn, agencyIn, isRefund, progressive, idxF, fedStd, ssBase, k401Limit, limit415, hsaLimit, iraLimit, iraRoute, nyTax, annualTax, investRates, estimateReturn, withoutPlanned, ledgerEvents, applyLedgerEvents };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Tax = api;
 })(typeof window !== 'undefined' ? window : globalThis);

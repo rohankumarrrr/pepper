@@ -134,10 +134,11 @@ function sharesOf(ctx, cards) {
 }
 
 const baseId = id => String(id || '').split(/[#:]/)[0];
-const taxEvents = (events, moved) => {
-  const t = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || '') && !moved(e));
-  const owed = t.filter(e => +e.amount < 0);
-  return { refund: t.find(e => +e.amount > 0) || null, owed, due: owed.length ? { source: owed[0].source, amount: r2(owed.reduce((a, e) => a + +e.amount, 0)) } : null };
+const taxEvents = (events, deposits, taxPayments) => {
+  const moved = OV.taxMoved(events, deposits, taxPayments), ahead = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || '') && !moved.has(e.id));
+  const total = list => (list.length ? { source: list[0].source, amount: r2(list.reduce((a, e) => a + +e.amount, 0)) } : null);
+  const refunds = ahead.filter(e => +e.amount > 0), owed = ahead.filter(e => +e.amount < 0);
+  return { refunds, owed, refund: total(refunds), due: total(owed) };
 };
 const payOf = c => c.regular + c.signOn + c.oneTime + c.back;
 function checksComing(x, checks, list) {
@@ -173,8 +174,8 @@ function simulate(ctx, S, extra) {
   const fallback = biggest && share[biggest.id] > 0 ? biggest.id : 'bank';
   const evOf = id => (ctx.events || []).find(e => e.id === baseId(id)) || null;
   const whereOf = (id, ev) => { const w = S.cards[baseId(id)]; return w === 'bank' || byId[w] ? w : ev && ev.months ? 'bank' : fallback; };
-  const tax = taxEvents(ctx.events, e => OV.taxMoved(e, ctx.deposits, ctx.taxPayments));
-  const taxIds = new Set([tax.refund].concat(tax.owed).filter(Boolean).map(e => e.id));
+  const tax = taxEvents(ctx.events, ctx.deposits, ctx.taxPayments);
+  const taxIds = new Set(tax.refunds.concat(tax.owed).map(e => e.id));
 
   const latest = latestBalances(ctx.balances || []), pend = (ctx.coverage || {}).pending || [];
   let bank = 0;
@@ -209,7 +210,7 @@ function simulate(ctx, S, extra) {
   for (const m of F.months || []) if (m.interest > 0.005) flow(businessDayOnOrBefore(m.ym, payDay), { label: 'Savings interest', amount: m.interest, kind: 'interest' });
   const T = S.taxes, fileOn = ctx.filedOn || T.fileOn;
   const refundOn = tax.refund && fileOn ? addDays(fileOn, +(T.refundDays || FACTS.refund.days)) : null;
-  if (tax.refund && refundOn && (T.countRefund || ctx.filedOn)) flow(refundOn, { label: tax.refund.label, amount: +tax.refund.amount, kind: 'tax', id: tax.refund.id });
+  if (tax.refund && refundOn && (T.countRefund || ctx.filedOn)) for (const e of tax.refunds) flow(refundOn, { label: e.label, amount: +e.amount, kind: 'tax', id: e.id });
   const dueOn = tax.due ? (T.payOn || `${+tax.due.source.slice(6) + 1}-${FACTS.taxDue.day}`) : null;
   if (dueOn) for (const e of tax.owed) flow(dueOn, { label: e.label, amount: +e.amount, kind: 'tax', id: e.id });
   for (const x of extra || []) flow(x.date, x);

@@ -82,7 +82,7 @@ function view(P, upcoming) {
     for (const r of A.reserves || []) if (r.event && !r.expense) { if (!lines.has(r.id)) lines.set(r.id, []); lines.get(r.id).push({ r, p }); }
     for (const x of A.incoming || []) if (x.event) arrivals.set(x.id, x);
   }
-  const taxPaid = (e, amount) => amount < 0 && isTax(e) && OV.taxMoved(Object.assign({}, e, { amount }), null, S.taxPayments);
+  const paidTax = OV.taxMoved(S.events, null, S.taxPayments), taxPaid = (e, amount) => amount < 0 && paidTax.has(e.id);
   const isTax = e => /^taxes\/\d{4}$/.test(String(e.source || ''));
   const keySeen = key => (S.daily || []).filter(r => r.key === key).reduce((t, r) => t + (+r.amount || 0), 0) > 0.5;
   const claimedPaid = (e, m, pays) => (pays ? !!(m.claim && keySeen(EV.claimKey(e, m.k))) : !!e.claim && keySeen(EV.claimKey(e)));

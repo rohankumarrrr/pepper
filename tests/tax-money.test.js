@@ -54,14 +54,14 @@ test('tax owed to the IRS counts once too, beside New Jersey’s, whichever is p
 });
 
 test('an estimated payment in January isn’t taken for what’s owed in April', () => {
-  assert.strictEqual(OV.taxMoved(owesIRS, [], [Object.assign({}, irs, { date: '2027-01-15' })]), false);
-  assert.strictEqual(OV.taxMoved(owesIRS, [], [irs]), true);
+  assert.deepStrictEqual([...OV.taxMoved([owesIRS], [], [Object.assign({}, irs, { date: '2027-01-15' })])], []);
+  assert.deepStrictEqual([...OV.taxMoved([owesIRS], [], [irs])], ['tr']);
 });
 
 test('pay from an employer whose name holds the letters of IRS isn’t a refund', () => {
   const pay = { id: 'p', date: '2027-02-26', amount: 1900, name: 'FIRST AVENUE BOOKS PAYROLL', kind: 'payroll', account: 'chk' };
   assert.deepStrictEqual(taxDays(simulate('2027-03-01', { money: [pay] })), [['2027-03-02', REFUND], ['2027-04-15', -NJ]]);
-  for (const name of ['IRS TREAS 310 TAX REF', 'NYSTTAXRFD', 'US TREASURY REFUND']) assert.strictEqual(OV.taxMoved(back, [{ date: '2027-03-02', amount: 500, name }], []), true, name);
+  for (const name of ['IRS TREAS 310 TAX REF', 'TAX REFUND', 'US TREASURY REFUND']) assert.deepStrictEqual([...OV.taxMoved([back], [{ date: '2027-03-02', amount: 500, name }], [])], ['tr'], name);
 });
 
 test('a refund that’s late still counts, and once landed it leaves the simulation’s list of tax money', () => {

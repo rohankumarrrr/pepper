@@ -75,6 +75,7 @@ function movePurchases(rows, period) {
 }
 
 const Ev = typeof module !== 'undefined' && module.exports && typeof require === 'function' ? require('./events.js') : root.Events;
+const TX = typeof module !== 'undefined' && module.exports && typeof require === 'function' ? require('./tax.js') : root.Tax;
 function resolvePeriod(period, events, path, today) {
   if (!events || !Ev) return period;
   const f = Ev.forPeriod(period, events, path, today);
@@ -102,6 +103,7 @@ function planSpending(x, ctx) {
   const spent = round2(sum(rows, r => +r.amount));
   return { rows, buys, spent, left: x.kind === 'envelope' ? round2((+x.cap || 0) - spent) : null, from, to };
 }
+const fromAgency = (dp, x, near) => { const who = x.agency && TX.isRefund(dp) ? TX.agencyIn(dp.name, [x.agency]) : null; return who ? who === x.agency && dp.amount >= Math.min(100, 0.8 * x.amount) : near; };
 const claimSeen = (key, rows) => (rows || []).some(r => r.key === key && +r.amount > 0.005);
 function carriedClaims(P, ctx) {
   const rows = ctx.rows || [], from = rows.reduce((m, r) => (!m || r.date < m ? r.date : m), null), today = ctx.today;
@@ -267,7 +269,7 @@ function analyze(period, ctx) {
     }
     const lo = addDays(x.date || P.start, -10), hi = addDays(x.date || P.end, 45), tol = Math.max(25, Math.abs(out.amount) * 0.05);
     const name = x.matchName ? new RegExp(x.matchName, 'i') : null;
-    const d = (ctx.deposits || []).filter(dp => !used.has(dp.id) && (dp.income || !byHand) && dp.date >= lo && dp.date <= hi && (name ? name.test(dp.name) : dp.kind !== 'interest' && Math.abs(dp.amount - out.amount) <= tol))
+    const d = (ctx.deposits || []).filter(dp => !used.has(dp.id) && (dp.income || !byHand) && dp.date >= lo && dp.date <= hi && (name ? name.test(dp.name) : dp.kind !== 'interest' && fromAgency(dp, x, Math.abs(dp.amount - out.amount) <= tol)))
       .sort((a, b) => Math.abs(a.amount - out.amount) - Math.abs(b.amount - out.amount))[0];
     if (d) landed(d);
     return out;

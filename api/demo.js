@@ -143,7 +143,7 @@ function ledger(L) {
   for (const [ago, key, name, amt, card] of past) { const d = addDays(T, ago); if (d >= from && d < `${T.slice(0, 7)}-01`) charge(d, key, amt, name, card); }
 
   const net = L.paydays.map((d, i) => r2(INTERN.hourly * 80 * (i === 0 ? 0.9 : 1) * 0.772));
-  const pay = L.paydays.map((d, i) => ({ date: d, amount: net[i], name: INTERN.payName, account: ACC.chk.id, kind: 'payroll' })).concat(L.refund ? [L.refund] : []).filter(dp => dp.date >= from && dp.date <= T);
+  const pay = L.paydays.map((d, i) => ({ date: d, amount: net[i], name: INTERN.payName, account: ACC.chk.id, kind: 'payroll' })).concat(L.refunds).filter(dp => dp.date >= from && dp.date <= T);
   L.netPay = net;
 
   const byDay = {}; for (const t of tx) (byDay[t.date] = byDay[t.date] || []).push(t);
@@ -264,8 +264,8 @@ function toFile(tx, T, overrides) {
 
 function build(T, overrides) {
   const L = timeline(T), X = taxes(L);
-  const back = X.est ? r2(Tax.refundParts(X.est).reduce((a, p) => a + p[1], 0)) : 0, on = onOrAfter(`${X.TY + 1}-03-02`, 3);
-  L.refund = back > 0 && T >= addDays(on, 2) ? { date: on, amount: back, name: 'IRS TREAS 310 TAX REF', account: ACC.chk.id, kind: 'other', refund: true } : null;
+  const REFUNDS = { federal: { day: '03-02', name: 'IRS TREAS 310 TAX REF', back: X.est && X.est.chosenFederalRefund }, NY: { day: '03-09', name: 'NYSTTAXRFD PPD', back: X.est && X.est.newYork && X.est.newYork.refund } };
+  L.refunds = Object.values(REFUNDS).filter(r => r.back > 0).map(r => ({ date: onOrAfter(`${X.TY + 1}-${r.day}`, 3), amount: r2(r.back), name: r.name, account: ACC.chk.id, kind: 'other', refund: true })).filter(r => T >= addDays(r.date, 2));
   const G = ledger(L), I = investments(L, G), now = iso(T, 13), review = toFile(G.tx, T, overrides || {});
   const savedAt = iso(T, 12);
   const docs = {}, series = {};

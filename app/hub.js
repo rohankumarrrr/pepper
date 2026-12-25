@@ -490,8 +490,8 @@ function taxResult(year) {
 function ledgerSync(result) {
   const want = T.ledgerEvents(result).map(w => Object.assign({}, w, { applies: 'all' }));
   const have = want.map(w => S.events.find(e => e.id === w.id) || null), extra = S.events.some(e => T.LEDGER_IDS.includes(e.id) && !want.some(w => w.id === e.id));
-  const inSync = !extra && want.every((w, k) => have[k] && have[k].amount === w.amount && String(have[k].date).slice(0, 7) === w.date);
-  return [{ title: 'your plan', want, have, inSync }];
+  const inSync = !extra && want.every((w, k) => have[k] && have[k].amount === w.amount && String(have[k].date).slice(0, 7) === w.date.slice(0, 7));
+  return [{ title: 'your plan', want, have, inSync, typed: have.some(e => e && T.typedIn(e, 'amount')) }];
 }
 
 const setSub = (text, short) => { const el = $('#page-sub'); if (short == null || short === text) el.textContent = text || ''; else el.innerHTML = window.Kit.short(esc(text || ''), esc(short)); };
@@ -739,7 +739,8 @@ function showTaxUnsaved(unsaved) {
   taxNote.innerHTML = unsaved ? '<span class="pl-tw">Pepper couldn’t save your tax change. Keep this page open and try again.</span><button type="button" class="btn sm pri">Try again</button>' : '';
   taxNote.onclick = e => { if (e.target.closest('button')) saveTax().then(route); };
 }
-const planBehindTax = year => { const r = taxResult(year); return r && !ledgerSync(r).every(x => x.inSync) ? r : null; };
+const taxInPlan = (plan, result, reset) => T.applyLedgerEvents(plan, result, { applies: 'all', source: `taxes/${S.taxYear}` }, { reset, periodNotes: Object.fromEntries(((S.periods.plan || {}).periods || []).filter(p => (p.eventNotes || {}).tr).map(p => [p.id, p.eventNotes.tr])) });
+const planBehindTax = year => { const r = taxResult(year), plan = JSON.stringify({ events: S.eventsDoc.plan.events || [] }); return r && JSON.stringify(taxInPlan(JSON.parse(plan), r)) !== plan ? r : null; };
 async function syncTaxEvents() {
   const year = S.taxYear;
   if (!year || taxSyncing || taxEdits.length || !planBehindTax(year)) return;
@@ -757,7 +758,7 @@ async function applyTaxToPlan(result, quiet) {
     const doc = await get('plans/events');
     const base = doc.savedAt;
     doc.plan = doc.plan || { events: [] };
-    T.applyLedgerEvents(doc.plan, result, { applies: 'all', source: `taxes/${S.taxYear}` });
+    taxInPlan(doc.plan, result, !quiet);
     doc.savedAt = new Date().toISOString();
     await put('plans/events', doc, base ? { 'if-match': base } : {});
     if (!quiet) { await loadAll(); setStatus('saved', 'Plan updated.'); }

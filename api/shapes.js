@@ -26,7 +26,7 @@ const EVENT_SHAPE = {
   'payments?': [{ date: 'day', amount: 'number', 'paid?': 'boolean', 'payback?': PAYBACK, 'claim?': CLAIM }],
   'payback?': PAYBACK, 'expense?': 'string', 'envelope?': 'boolean', 'happens?': HAPPENS, 'claim?': CLAIM,
   'purchases?': [{ date: 'day', amount: 'number', 'key?': 'string', 'tx?': 'string' }],
-  'reimbursed?': { 'from?': 'string', amount: 'number' }, 'source?': 'string', 'added?': ADDED,
+  'reimbursed?': { 'from?': 'string', amount: 'number' }, 'source?': 'string', 'agency?': 'string', 'carried?': { '*': { 'received?': 'boolean', 'spentBefore?': 'number' } }, 'added?': ADDED,
 };
 const REMINDER_SHAPE = { id: 'string', date: 'day', label: 'string', 'note?': 'string', 'added?': ADDED };
 const EVENTS_PLAN_SHAPE = { 'events?': [EVENT_SHAPE], 'reminders?': [REMINDER_SHAPE] };

@@ -43,7 +43,7 @@ function cashAlerts(ctx) {
     detail: `${due.map(x => `${x.name} ${money(x.left)} due ${label(x.dueOn)}`).join(', ')}; checking and savings have ${money(cash)}. Move money in, or line up a loan, before ${label(due[0].dueOn)}.`,
   });
   for (const x of (ctx.A && ctx.A.incoming) || []) {
-    if (x.received || !x.date || /^taxes\//.test(x.source || '') || x.id === 'tr' || days(x.date, today) <= 7) continue;
+    if (x.received || !x.date || /^taxes\//.test(x.source || '') || TX.returnOf(x.id) || days(x.date, today) <= 7) continue;
     out.push({
       id: `late-${x.id}`, group: 'cash', level: 'warn', due: null,
       title: `${x.label} hasn’t arrived`,
@@ -76,15 +76,14 @@ function taxAlerts(ctx) {
   if (!T || !T.inputs || !T.result) return [];
   const Y = +T.year, today = ctx.today, open = `${Y + 1}-01-31`, deadline = `${Y + 1}-04-15`;
   if (today < open || today > addDays(deadline, 60)) return [];
-  const R = T.result, back = Math.round(TX.refundParts(R).reduce((a, p) => a + p[1], 0)), refund = Math.max(0, back), owedIRS = Math.max(0, -back), owedNJ = Math.round((R.newJersey || {}).balanceDue || 0);
-  const from = TX.refundParts(R).map(([n]) => (n === 'federal' ? n : TX.STATE_NAMES[n] || n)).join(' and ');
-  const { refundIn, njPaid } = O.taxMoney(Y, { nj: owedNJ }, T.deposits, T.taxPayments);
-  const filedOn = T.inputs.filed || (refundIn.length && (owedNJ <= 0 || njPaid) ? refundIn[0].date : null);
-  const left = days(today, deadline), level = left <= 7 ? 'urgent' : 'warn';
+  const list = TX.returns(T.result), moved = O.taxMoney(Y, list, T.deposits, T.taxPayments), ahead = list.filter(r => !moved[r.key]), backs = ahead.filter(r => !r.owes), owed = ahead.filter(r => r.owes);
+  const landed = list.filter(r => !r.owes && moved[r.key]).map(r => moved[r.key]).sort()[0], filedOn = T.inputs.filed || (landed && !owed.length ? landed : null);
+  const left = days(today, deadline), level = left <= 7 ? 'urgent' : 'warn', and = l => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
   if (filedOn) {
-    const out = [];
-    if (owedNJ > 0 && !njPaid) out.push({ id: `tax-nj-${Y}`, group: 'tax', level, due: deadline, title: `Pay New Jersey ${money(owedNJ)} for ${Y} by ${label(deadline)}`, detail: `Your returns are filed; New Jersey’s payment is due ${inDays(left)}. Pepper sees it once it leaves your account.`, actions: [{ label: 'Taxes', act: 'go:taxes' }] });
-    if (refund > 0 && !refundIn.length && days(filedOn, today) > 28) out.push({ id: `tax-refund-${Y}`, group: 'tax', level: 'warn', due: null, title: `Your ${Y} refund hasn’t arrived`, detail: `You filed ${label(filedOn)}, ${days(filedOn, today)} days ago, and Pepper hasn’t seen about ${money(refund)} come in. Check “Where’s my refund” on irs.gov${R.newYork ? ' and New York’s refund status' : ''}.` });
+    const out = owed.map(r => ({ id: `tax-${r.key.toLowerCase()}-${Y}`, group: 'tax', level, due: deadline, title: `Pay ${r.payee} ${money(r.amount)} for ${Y} by ${label(deadline)}`,
+      detail: `Your returns are filed; ${r.payee === 'the IRS' ? 'the IRS’s' : `${r.name}’s`} payment ${left < 0 ? `was due ${-left} day${left === -1 ? '' : 's'} ago` : `is due ${inDays(left)}`}. Pepper sees it once it leaves your account.`, actions: [{ label: 'Paid', act: 'dismiss' }, { label: 'Taxes', act: 'go:taxes' }] }));
+    if (backs.length && days(filedOn, today) > 28) out.push({ id: `tax-refund-${Y}`, group: 'tax', level: 'warn', due: null, title: `Your ${Y} ${and(backs.map(r => r.name))} refund${backs.length > 1 ? 's haven’t' : ' hasn’t'} arrived`,
+      detail: `You filed ${label(filedOn)}, ${days(filedOn, today)} days ago, and Pepper hasn’t seen about ${and(backs.map(r => `${money(r.amount)} from ${r.payee}`))} come in. Check ${and(backs.map(r => (r.key === 'federal' ? '“Where’s my refund” on irs.gov' : `${r.name}’s refund status`)))}.` });
     return out;
   }
   const missing = unconfirmed(T.inputs);
@@ -97,7 +96,7 @@ function taxAlerts(ctx) {
   return [{
     id: `tax-file-${Y}`, group: 'tax', level, due: deadline,
     title: `Ready to file your ${Y} taxes: due ${label(deadline)}, ${inDays(left)}`,
-    detail: `Every form is in. ${owedIRS ? `You owe about ${money(owedIRS)} (${from})` : `About ${money(refund)} comes back from ${from}`}${owedNJ > 0 ? `, and you owe New Jersey ${money(owedNJ)} by ${label(deadline)}` : ''}.`,
+    detail: `Every form is in.${backs.length ? ` About ${money(backs.reduce((a, r) => a + r.amount, 0))} comes back from ${and(backs.map(r => r.payee))}.` : ''}${owed.length ? ` You owe ${and(owed.map(r => `${r.payee} ${money(r.amount)}`))} by ${label(deadline)}.` : ''}`,
     actions: [{ label: 'Mark filed', act: 'filed' }, { label: 'Taxes', act: 'go:taxes' }],
   }];
 }

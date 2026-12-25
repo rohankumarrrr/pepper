@@ -5,6 +5,7 @@ const B = node ? require('./budget.js') : root.Budget;
 const Ev = node ? require('./events.js') : root.Events;
 const FC = node ? require('./forecast.js') : root.Forecast;
 const FL = node ? require('./flows.js') : root.Flows;
+const TX = node ? require('./tax.js') : root.Tax;
 const { span, addDays, latestBalances } = B;
 const round2 = v => Math.round(v * 100) / 100;
 const sum = (xs, f) => xs.reduce((a, x) => a + (f ? f(x) : x), 0);
@@ -101,19 +102,30 @@ function statementsDue(statements, today) {
     .sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
 }
 
-const NEW_JERSEY = /\bnj|new jersey/i, TAX_REFUND = /\birs\b|\btreas(?:ury)?\b|\btax ref|taxr(?:ef|fd)/i;
-function taxMoney(year, owed, deposits, taxPayments) {
-  const next = +year + 1, enough = (paid, due) => due > 0 && paid >= 0.8 * due;
-  const made = (taxPayments || []).filter(p => String(p.date || '') >= `${next}-01-01`), toNJ = p => NEW_JERSEY.test(p.name || '');
-  return {
-    refundIn: (deposits || []).filter(d => d.date >= `${next}-01-15` && d.amount >= 100 && (d.kind === 'tax' || TAX_REFUND.test(d.name || ''))),
-    njPaid: made.some(p => toNJ(p) && enough(+p.amount, owed.nj)),
-    otherPaid: enough(sum(made.filter(p => !toNJ(p) && p.date > `${next}-01-20`), p => +p.amount || 0), owed.other),
-  };
+function settledReturns(open, rows, enough) {
+  const got = new Map(open.map(r => [r.key, 0])), on = {};
+  const count = (r, row) => { got.set(r.key, got.get(r.key) + +row.amount); if (!on[r.key] && got.get(r.key) >= enough(r)) on[r.key] = row.date; };
+  const states = open.map(r => r.key), named = row => TX.agencyIn(row.name, states), of = key => open.find(r => r.key === key) || open.find(r => r.combined && !(key === 'NJ' && r.besideNJ)), byDay = rows.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
+  for (const row of byDay.filter(named)) { const r = of(named(row)); if (r) count(r, row); }
+  for (const row of byDay.filter(x => !named(x))) {
+    const [nearest] = open.filter(r => !on[r.key]).sort((a, b) => Math.abs(a.amount - row.amount) - Math.abs(b.amount - row.amount));
+    if (nearest) count(nearest, row);
+  }
+  return on;
 }
-function taxMoved(e, deposits, taxPayments) {
-  const nj = e.id === 'tnj', M = taxMoney(String(e.source).slice(6), { [nj ? 'nj' : 'other']: -e.amount }, deposits, taxPayments);
-  return e.amount > 0 ? M.refundIn.length > 0 : nj ? M.njPaid : M.otherPaid
+function taxMoney(year, returns, deposits, taxPayments) {
+  const next = +year + 1, landed = (deposits || []).filter(d => d.date >= `${next}-01-15` && TX.isRefund(d));
+  const paid = (taxPayments || []).filter(p => String(p.date || '') > `${next}-01-20`);
+  return Object.assign(settledReturns(returns.filter(r => !r.owes), landed, r => Math.min(100, 0.8 * r.amount)), settledReturns(returns.filter(r => r.owes), paid, r => 0.8 * r.amount));
+}
+function taxMoved(events, deposits, taxPayments) {
+  const moved = new Set(), byYear = {};
+  for (const e of events || []) if (/^taxes\/\d{4}$/.test(e.source || '') && TX.returnOf(e.id)) (byYear[e.source.slice(6)] = byYear[e.source.slice(6)] || []).push(e);
+  for (const [year, list] of Object.entries(byYear)) {
+    const on = taxMoney(year, list.map(e => ({ key: TX.returnOf(e.id), combined: e.id === 'tr' && !e.agency, besideNJ: list.some(x => x.id === 'tnj'), owes: +e.amount < 0, amount: Math.abs(+e.amount) })), deposits, taxPayments);
+    for (const e of list) if (on[TX.returnOf(e.id)]) moved.add(e.id);
+  }
+  return moved;
 }
 
 function upcoming(opts) {

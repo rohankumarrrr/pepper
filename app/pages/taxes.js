@@ -148,8 +148,8 @@ function heroHTML(ctx, r, y, I, list, sync) {
       <div class="tax-hero-a">
         <p class="lbl">${net >= 0 ? 'Coming back' : 'To pay'} for ${y}</p>
         <p class="figx">${U.fig(Math.abs(net))}</p>
-        <p class="tax-line">${open ? U.badge(`${open} to confirm`, 'warn') : U.badge('Every input confirmed', 'good')}<span class="sub">${out.length ? `${out.map(x => x.name).join(' and ')} not included` : r.typedFederal != null || !(f.aotc > 0) ? 'Every return you file' : withAotc ? `Includes a ${U.money(f.aotc, 0)} education credit` : `${U.signed(r.net.withAOTC, 0)} with the education credit`}</span></p>
-        ${sync ? `<p class="tax-line">${U.badge('Plan has an older estimate', 'info')}<button type="button" class="btn sm out" data-tx-sync>Update plan</button></p>` : ''}
+        <p class="tax-line">${open ? U.badge(`${open} to confirm`, 'warn') : U.badge('Every input confirmed', 'good')}<span class="sub">${out.length ? `${out.map(x => x.name).join(' and ')} not included` : net >= 0 && R.some(x => x.v <= -0.5) ? `After what you owe: ${R.filter(x => x.v <= -0.5).map(x => `${x.name} ${U.money(-x.v, 0)}`).join(', ')}` : r.typedFederal != null || !(f.aotc > 0) ? 'Every return you file' : withAotc ? `Includes a ${U.money(f.aotc, 0)} education credit` : `${U.signed(r.net.withAOTC, 0)} with the education credit`}</span></p>
+        ${sync ? `<p class="tax-line">${U.badge(sync.typed ? 'Plan has a figure you typed' : 'Plan has an older estimate', 'info')}<button type="button" class="btn sm out" data-tx-sync>${sync.typed ? 'Use the estimate' : 'Update plan'}</button></p>` : ''}
       </div>
       ${lands ? `<div class="tax-hero-b"><p class="lbl">When it lands</p>${lands}</div>` : ''}
     </div>
@@ -231,7 +231,7 @@ function render(el, ctx) {
   ctx.actions.innerHTML = (S.taxYears || []).length > 1 ? `<div class="seg glass" role="group" aria-label="Tax year">${S.taxYears.map(v => `<button type="button" data-year="${v}" aria-pressed="${+v === +y}">${v}</button>`).join('')}</div>` : '';
   ctx.actions.onclick = e => { const b = e.target.closest && e.target.closest('[data-year]'); if (b && S.view === 'taxes') { S.taxYear = +b.dataset.year; ctx.rerender(); } };
   const draw = () => {
-    const I = S.tax[y].inputs, r = ctx.taxResult(y), list = inputsOf(ctx, I, y), sync = r && ctx.ledgerSync(r).some(s => !s.inSync);
+    const I = S.tax[y].inputs, r = ctx.taxResult(y), list = inputsOf(ctx, I, y), sync = r && ctx.ledgerSync(r).find(s => !s.inSync);
     el.innerHTML = r ? `${heroHTML(ctx, r, y, I, list, sync)}${returnsHTML(r, I)}<div class="grid tax-low">${inputsHTML(list)}${futureHTML(ctx)}</div>${filedHTML(I, r, y)}`
       : `${U.empty('These inputs can’t be estimated yet', S.tax[y].error || 'Check the inputs below.')}${inputsHTML(list)}`;
     return list;

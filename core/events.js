@@ -80,7 +80,7 @@ function addPayback(a, b) {
 }
 const heldAcross = e => !!(e.envelope && e.expense && e.from && e.to);
 function forPeriod(period, events, path, today) {
-  const notes = period.eventNotes || {}, order = new Map((events || []).map((e, k) => [e.id, k]));
+  const carried = Object.fromEntries((events || []).filter(e => e.carried).map(e => [e.id, e.carried[period.id]])), notesOf = id => Object.assign({}, carried[id], (period.eventNotes || {})[id]), order = new Map((events || []).map((e, k) => [e.id, k]));
   const inside = between((events || []).filter(e => !heldAcross(e)), period.start, period.end, path, today);
   const out = e => +e.amount < 0 || (+e.amount === 0 && e.kind !== 'in');
   const merged = [];
@@ -98,10 +98,10 @@ function forPeriod(period, events, path, today) {
   const reserves = merged.map(e => Object.assign({
     id: e.id, label: e.label, date: day(e.date), total: Math.round(-(+e.amount) * 100) / 100, spentBefore: 0, match: (e.match || []).concat(keysOf(e)), event: true, note: e.note,
   }, e.from ? { from: e.from } : {}, e.to ? { to: e.to } : {}, !e.expense && !e.payment && lastDay(e) ? { until: lastDay(e) } : {}, keysOf(e).length ? { claimKeys: keysOf(e) } : {}, e.expense ? { expense: e.expense } : {}, heldAcross(e) ? { envelope: true } : {}, e.payback ? { payback: e.payback } : {}, e.reimbursed ? { reimbursed: e.reimbursed } : {},
-    e.purchases ? { purchases: e.purchases.filter(p => p.date >= period.start && p.date <= period.end) } : {}, notes[e.id] || {}));
+    e.purchases ? { purchases: e.purchases.filter(p => p.date >= period.start && p.date <= period.end) } : {}, notesOf(e.id)));
   const incoming = inside.filter(e => !out(e)).map(e => Object.assign({
     id: e.id, label: e.label, date: day(e.date), amount: +e.amount, received: false, event: true,
-  }, e.expense ? { expense: e.expense } : {}, notes[e.id] || {}));
+  }, e.expense ? { expense: e.expense } : {}, e.agency ? { agency: e.agency } : {}, notesOf(e.id)));
   return { reserves, incoming };
 }
 
