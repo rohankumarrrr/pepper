@@ -204,3 +204,21 @@ test('an envelope that runs into the next month comes out of the forecast once, 
     assert.deepStrictEqual(await taken(EVE, spent, budgeted), [cap + spent], `${budgeted ? 'January has a budget' : 'no budget covers January'}, ${spent} spent`);
   assert.deepStrictEqual(await taken('2027-01-01', 0, true), [cap], 'and still once on Jan 1');
 });
+
+test('a job’s dashboard and the connector agree on an ended envelope before and after New Year, even when stored events omit envelope', async () => {
+  for (const day of [EVE, '2027-01-01']) {
+    const D = dataOn(day, { edit: docs => {
+      docs['budgets/periods'] = clone(built.docs['budgets/periods']);
+      for (const e of docs['plans/events'].plan.events) if (e.expense === 'gifts') { delete e.envelope; e.to = '2026-12-31'; }
+      docs['expenses/gifts'].to = '2026-12-31';
+    } });
+    const P = await MCP.stateOf(stored(D.docs), D.series, day);
+    const page = await run(root, { seed: D, now: Date.parse(`${day}T17:00:00Z`), quiet: true, page: 'app/decision.html', pathname: `/d/${SIM}/` });
+    await page.settle();
+    const M = model(P), usd = page.ctx.Kit.usd, html = id => String(page.dom.getSel(id).innerHTML);
+    for (const { key, name } of M.options) {
+      for (const a of M.sims[key].annual) assert.ok(html('#nw-table').includes(`>${usd(a.endNW)}<`), `${day}, ${name}, end of ${a.year}: ${usd(a.endNW)}`);
+      assert.ok(html('#offers').includes(usd(M.sims[key].minCash)), `${day}, ${name}’s lowest cash: ${usd(M.sims[key].minCash)}`);
+    }
+  }
+});

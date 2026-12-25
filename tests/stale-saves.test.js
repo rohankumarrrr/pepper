@@ -298,3 +298,56 @@ for (const [how, tell] of [['and the page has it', true], ['and the page hasn’
     assert.strictEqual(R.said(), SAVED);
   });
 }
+
+test('a simulation’s dashboard keeps hidden events through edits, re-adding the option, Reset, and a failed save retry', async () => {
+  const removedOnly = { id: 'fieldstone-move', label: 'Fieldstone move', date: '2027-07', amount: -1400, applies: { [OFFER]: ['fieldstone'] } };
+  const bothOpts = { id: 'shared-gear', label: 'Shared gear', date: '2027-08', amount: -600, applies: { [OFFER]: ['northwind', 'fieldstone'] } };
+  const otherBranch = { id: 'other-branch', label: 'Other path fee', date: '2027-09', amount: -350, applies: { [FLOW]: ['sell'] } };
+  const withHidden = removeFieldstone => docs => {
+    docs['plans/events'].plan.events.push(JSON.parse(JSON.stringify(removedOnly)), JSON.parse(JSON.stringify(bothOpts)), JSON.parse(JSON.stringify(otherBranch)));
+    docs.decisions = docs.decisions.map(d => (d.id === FLOW ? Object.assign({}, d, { status: 'decided', decided: 'wait' }) : d));
+    if (removeFieldstone) {
+      delete docs[`decision/${OFFER}`].plan.options.fieldstone;
+      docs.decisions = docs.decisions.map(d => (d.id === OFFER ? Object.assign({}, d, { options: d.options.filter(o => o.key !== 'fieldstone') }) : d));
+    }
+  };
+  const R = await dashboard(withHidden(true));
+  assert.ok(!R.html('#panel-inputs').includes('Fieldstone move'), 'removed option’s event is hidden');
+  assert.ok(!R.html('#panel-inputs').includes('Other path fee'), 'unchosen branch’s event is hidden');
+  assert.ok(R.html('#panel-inputs').includes('Shared gear'), 'event still matching a kept option is shown');
+
+  R.addItem();
+  await R.settle();
+  R.dom.fire('change', { type: 'number', value: '-410', dataset: { path: 'events.0.amount', kind: 'num' }, closest: () => null });
+  await R.settle();
+  let saved = (await R.stored('plans/events')).plan.events;
+  assert.deepStrictEqual(saved.find(e => e.id === removedOnly.id), removedOnly, 'two edits in a row keep the removed option’s event');
+  assert.deepStrictEqual(saved.find(e => e.id === otherBranch.id), otherBranch, 'and the other simulation’s hidden event');
+  assert.deepStrictEqual(saved.find(e => e.id === bothOpts.id).applies, bothOpts.applies, 'and the removed option stays on an untouched event');
+  assert.strictEqual(R.said(), SAVED);
+
+  R.act('reset-yes');
+  await R.settle();
+  saved = (await R.stored('plans/events')).plan.events;
+  assert.deepStrictEqual(saved.find(e => e.id === removedOnly.id), removedOnly, 'Reset leaves hidden events alone');
+  assert.deepStrictEqual(saved.find(e => e.id === otherBranch.id), otherBranch);
+
+  R.failNext('PUT plans/events', down);
+  R.addItem();
+  await R.settle();
+  assert.match(R.said(), /^Couldn’t save/);
+  await R.change(8);
+  await R.settle();
+  saved = (await R.stored('plans/events')).plan.events;
+  assert.deepStrictEqual(saved.find(e => e.id === removedOnly.id), removedOnly, 'failed save + retry keeps hidden events');
+  assert.deepStrictEqual(saved.find(e => e.id === otherBranch.id), otherBranch);
+  assert.strictEqual(saved.filter(e => e.label === 'New item').length, 2, 'and the retried addition landed');
+  assert.strictEqual(R.said(), SAVED);
+
+  const restored = await dashboard(docs => {
+    withHidden(false)(docs);
+    docs['plans/events'].plan.events = saved;
+  });
+  assert.ok(restored.html('#panel-inputs').includes('Fieldstone move'), 'adding the option back brings its event back on screen');
+  assert.deepStrictEqual([errors(R), errors(restored)], [[], []]);
+});

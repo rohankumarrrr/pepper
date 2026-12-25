@@ -87,7 +87,7 @@ test('saving from a decision keeps another decision’s items tied to it, and wr
   const view = Ev.forDecision(evs, 'car', ['buy'], { job: 'a', car: 'buy' });
   view.find(e => e.id === 'move').amount = -1200;
   view.push({ id: 'n1', label: 'Laptop', date: '2027-04', amount: -1300, applies: 'all' });
-  const back = Ev.fromDecision(evs, view, 'car', ['buy']);
+  const back = Ev.fromDecision(evs, view, 'car', ['buy'], { job: 'a', car: 'buy' });
   assert.deepStrictEqual(back.map(e => [e.id, JSON.stringify(e.applies), e.amount]).sort(), [['move', '{"job":["a"]}', -1200], ['n1', '"all"', -1300], ['stay', '{"job":["b"]}', -50], ['trip', '"all"', -400]]);
 });
 
@@ -127,4 +127,60 @@ test('an event that claims its purchase counts it: its reserve watches the key t
   const r = Ev.forPeriod({ start: '2026-11-01', end: '2026-11-30' }, [e, { id: 'p', label: 'Plain', date: '2026-11-04', amount: -5, applies: 'all', match: ['events/Reunion'] }], {}).reserves;
   assert.deepStrictEqual(r.find(x => x.id === 'bk').match, ['events/Harvest Tour Main Hall (Denver)']);
   assert.deepStrictEqual(r.find(x => x.id === 'p').match, ['events/Reunion'], 'without a claim, as before');
+});
+
+test('saving from a simulation keeps hidden events untouched and keeps an event’s stored options unless edited there', () => {
+  const path = { car: 'buy' };
+  const hidden = [
+    { id: 'removed-opt', label: 'Relocation', date: '2027-03', amount: -1200, applies: { job: ['gone'] } },
+    { id: 'both-and-other', label: 'Parking', date: '2027-03', amount: -300, applies: { job: ['a'], car: ['lease'] } },
+    { id: 'other-only', label: 'Lease fee', date: '2027-03', amount: -400, applies: { car: ['lease'] } },
+    { id: 'archived-ev', label: 'Old trip', date: '2026-10', amount: -500, applies: 'all', archived: '2026-11-01' },
+  ];
+  const visible = [
+    { id: 'all', label: 'Every', date: '2027-04', amount: -100, applies: 'all' },
+    { id: 'one', label: 'Option A', date: '2027-04', amount: -200, applies: { job: ['a'] } },
+    { id: 'both', label: 'Both', date: '2027-04', amount: -250, applies: { job: ['a', 'b'] } },
+    { id: 'mixed', label: 'With gone', date: '2027-04', amount: -350, applies: { job: ['a', 'gone'] } },
+    { id: 'car-buy', label: 'Car buy', date: '2027-04', amount: -450, applies: { car: ['buy'] } },
+    { id: 'combo', label: 'Combo', date: '2027-04', amount: -550, applies: { job: ['a'], car: ['buy'] } },
+    { id: 'plain', label: 'No applies', date: '2027-04', amount: -50 },
+  ];
+  const stored = hidden.concat(visible);
+  for (const keys of [['a', 'b'], ['a']]) {
+    const view = Ev.forDecision(stored, 'job', keys, path);
+    assert.deepStrictEqual(view.map(e => e.id), visible.map(e => e.id), `keys=${keys}: only visible events are shown`);
+    assert.deepStrictEqual(Ev.fromDecision(stored, view, 'job', keys, path), stored, `keys=${keys}: untouched round trip is identical`);
+
+    const edited = view.map(e => Object.assign({}, e));
+    edited.find(e => e.id === 'all').amount = -180;
+    edited.splice(edited.findIndex(e => e.id === 'one'), 1);
+    edited.push({ id: 'added', label: 'Added', date: '2027-05', amount: -90, applies: 'all' });
+    const after = Ev.fromDecision(stored, edited, 'job', keys, path);
+    for (const h of hidden) assert.deepStrictEqual(after.find(e => e.id === h.id), h, `keys=${keys}: hidden ${h.id} stays verbatim`);
+    assert.strictEqual(after.find(e => e.id === 'one'), undefined, 'shown event removed on page is dropped');
+    assert.strictEqual(after.find(e => e.id === 'all').amount, -180);
+    assert.deepStrictEqual(after.find(e => e.id === 'mixed').applies, { job: ['a', 'gone'] }, 'removed option kept when applies was untouched');
+    assert.strictEqual('applies' in after.find(e => e.id === 'plain'), false, 'missing applies stays omitted when untouched');
+    assert.strictEqual(after.find(e => e.id === 'added').applies, 'all');
+  }
+  const view = Ev.forDecision(stored, 'job', ['a', 'b'], path);
+  view.find(e => e.id === 'combo').applies = 'b';
+  view.find(e => e.id === 'car-buy').applies = 'b';
+  const changed = Ev.fromDecision(stored, view, 'job', ['a', 'b'], path);
+  assert.deepStrictEqual(changed.find(e => e.id === 'combo').applies, { car: ['buy'], job: ['b'] }, 'other decision’s option is preserved');
+  assert.deepStrictEqual(changed.find(e => e.id === 'car-buy').applies, { car: ['buy'], job: ['b'] });
+  view.find(e => e.id === 'combo').applies = 'all';
+  assert.deepStrictEqual(Ev.fromDecision(stored, view, 'job', ['a', 'b'], path).find(e => e.id === 'combo').applies, { car: ['buy'] });
+
+  const solo = Ev.forDecision(stored, 'job', ['a'], path);
+  assert.strictEqual(solo.find(e => e.id === 'one').applies, 'a', '1-option view still shows option-specific applies as that option');
+  solo.find(e => e.id === 'one').applies = 'all';
+  solo.find(e => e.id === 'all').applies = 'a';
+  const soloSaved = Ev.fromDecision(stored, solo, 'job', ['a'], path);
+  assert.strictEqual(soloSaved.find(e => e.id === 'one').applies, 'all', '1-option view can broaden { job: [a] } back to all');
+  assert.deepStrictEqual(soloSaved.find(e => e.id === 'all').applies, { job: ['a'] }, '1-option view can narrow all to a');
+  const soloAgain = Ev.forDecision(soloSaved, 'job', ['a'], path);
+  soloAgain.find(e => e.id === 'all').applies = 'all';
+  assert.strictEqual(Ev.fromDecision(soloSaved, soloAgain, 'job', ['a'], path).find(e => e.id === 'all').applies, 'all', 'and broaden it back to all');
 });

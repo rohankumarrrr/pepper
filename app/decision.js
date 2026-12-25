@@ -128,7 +128,7 @@ function compute() {
 }
 function work(p, blocked) {
   if (shared && !shared.archived) p.bills = shared.S.billsRaw;
-  const H = shared && window.PepperState.handoffFor(shared.S, { id: ID }, p);
+  const H = shared && window.PepperState.handoffFor(shared.S, { id: ID }, p, sharedEvents());
   if (H) p.handoff = H;
   const problems = D.validate(p);
   if (problems.length) return blocked(problems);
@@ -722,9 +722,9 @@ function handleAction(act, el) {
   else if (act === 'reset') { $('#reset-confirm').hidden = false; $('#reset-btn').hidden = true; return; }
   else if (act === 'reset-no') { $('#reset-confirm').hidden = true; $('#reset-btn').hidden = false; return; }
   else if (act === 'reset-yes') {
-    if (evTimer) keepEvents();
+    const unsent = evTimer || evSending || evState === 'error' ? (plan.events || []).filter(e => !e.local) : null;
     plan = D.clone(DEFAULTS);
-    adoptShared();
+    adoptShared(unsent);
     $('#reset-confirm').hidden = true; $('#reset-btn').hidden = false;
     dirty = true; renderAll(); scheduleSave(); return;
   } else return;
@@ -824,18 +824,15 @@ function showArchived(decisions) {
   const opt = (entry.options || []).find(o => o.key === entry.decided), other = decisions.find(d => d.base && d.id !== ID);
   n.innerHTML = `<ul class="notes attn">${chip('info', `<b>Archived${typeof entry.archived === 'string' ? ` ${dateName(entry.archived)}` : ''}.</b> ${opt ? `You decided on ${esc(opt.name)}. ` : ''}This simulation no longer drives your plan${other ? `; your ${esc(other.title)} simulation does` : ''}. It stays as it was for reference.`)}</ul>`;
 }
-function adoptShared() {
+const sharedEvents = () => window.Events.fromDecision(shared.eventsDoc.plan.events || [], (plan.events || []).filter(e => !e.local), ID, KEYS, shared.S.path);
+function adoptShared(unsent) {
   if (!shared) return;
   const own = (plan.events || []).filter(e => e.local);
-  plan.events = own.concat(window.Events.forDecision(shared.eventsDoc.plan.events || [], ID, KEYS, shared.S.path));
+  plan.events = own.concat(unsent || window.Events.forDecision(shared.eventsDoc.plan.events || [], ID, KEYS, shared.S.path));
   plan.global = D.applyAssumptions(plan.global, DEFAULTS.global, shared.assumptions);
 }
 const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let evTimer = null, evState = null, evSending = false, ownEvents = 0;
-function keepEvents() {
-  const doc = shared.eventsDoc;
-  doc.plan.events = window.Events.fromDecision(doc.plan.events || [], (plan.events || []).filter(e => !e.local), ID, KEYS);
-}
 function eventsChanged() {
   if (!shared) return;
   evState = 'saving';
@@ -845,15 +842,14 @@ function eventsChanged() {
     if (evSending) { eventsChanged(); return; }
     evSending = true;
     let failed = null;
-    const doc = shared.eventsDoc, base = doc.savedAt;
-    keepEvents();
-    const next = { savedAt: new Date().toISOString(), plan: doc.plan };
+    const doc = shared.eventsDoc, base = doc.savedAt, events = sharedEvents();
+    const next = { savedAt: new Date().toISOString(), plan: Object.assign({}, doc.plan, { events }) };
     try {
       ownEvents = Date.now();
       const w = await fetch('/api/data/plans/events', { method: 'PUT', headers: Object.assign({ 'content-type': 'application/json' }, base ? { 'if-match': base } : {}), body: JSON.stringify(next, null, 2) });
       if (!w.ok && w.status !== 409) throw new Error('Save failed: ' + w.status);
       if (w.status === 409) { failed = 'conflict'; canSave = false; clearTimeout(saveTimer); }
-      else { doc.savedAt = next.savedAt; shared = sharedFrom(shared.hub); }
+      else { doc.plan.events = events; doc.savedAt = next.savedAt; shared = sharedFrom(shared.hub); }
     } catch (e) { failed = 'error'; }
     evSending = false;
     evState = evTimer ? 'saving' : failed;

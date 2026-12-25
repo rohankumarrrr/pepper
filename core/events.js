@@ -108,25 +108,33 @@ function forDecision(events, decisionId, optionKeys, path) {
       if (e.applies[decisionId]) {
         const opts = e.applies[decisionId].filter(k => optionKeys.includes(k));
         if (!opts.length) continue;
-        a = opts.length === optionKeys.length ? 'both' : opts.length === 1 ? opts[0] : opts;
+        a = opts.length === 1 ? opts[0] : opts.length === optionKeys.length ? 'both' : opts;
       } else a = 'both';
     }
     out.push(Object.assign({}, e, { applies: a }));
   }
   return out;
 }
-function fromDecision(all, edited, decisionId, optionKeys) {
-  const byId = new Map((all || []).map(e => [e.id, e])), shown = new Set(edited.map(e => e.id).filter(Boolean));
-  const others = e => e && e.applies && e.applies !== 'all' && typeof e.applies === 'object' && !e.applies[decisionId];
-  const keep = (all || []).filter(e => (e.archived || others(e)) && !shown.has(e.id));
-  const back = edited.map(e => {
-    const every = e.applies === 'both' || e.applies === 'all' || e.applies == null, orig = e.id && byId.get(e.id);
-    const a = every && others(orig) ? orig.applies : every ? 'all' : { [decisionId]: [].concat(e.applies) };
-    const out = Object.assign({}, e, { applies: a });
-    if (!out.id) out.id = 'e' + Math.random().toString(36).slice(2, 8);
+const everyOption = a => a === 'both' || a === 'all' || a == null;
+const sameOptions = (a, b) => (everyOption(a) && everyOption(b)) || JSON.stringify(a) === JSON.stringify(b);
+function appliesNow(e, stored, shown, decisionId) {
+  if (stored && sameOptions(e.applies, shown.applies)) return stored.applies;
+  const elsewhere = stored && stored.applies && typeof stored.applies === 'object' ? Object.entries(stored.applies).filter(([dec]) => dec !== decisionId) : [];
+  const now = Object.fromEntries(elsewhere.concat(everyOption(e.applies) ? [] : [[decisionId, [].concat(e.applies)]]));
+  return Object.keys(now).length ? now : 'all';
+}
+function fromDecision(all, edited, decisionId, optionKeys, path) {
+  const left = (edited || []).slice(), take = id => { const i = id ? left.findIndex(e => e.id === id) : -1; return i < 0 ? null : left.splice(i, 1)[0]; };
+  const back = (e, stored, shown) => {
+    const a = appliesNow(e, stored, shown, decisionId), out = Object.assign({}, e);
+    if (a === undefined) delete out.applies; else out.applies = a;
     return out;
+  };
+  const kept = (all || []).flatMap(stored => {
+    const shown = forDecision([stored], decisionId, optionKeys, path)[0], mine = shown && take(stored.id);
+    return mine ? [back(mine, stored, shown)] : shown ? [] : [stored];
   });
-  return keep.concat(back);
+  return kept.concat(left.map(e => Object.assign(back(e), { id: e.id || 'e' + Math.random().toString(36).slice(2, 8) })));
 }
 
 function addPayback(a, b) {
