@@ -722,7 +722,9 @@ function handleAction(act, el) {
   else if (act === 'reset') { $('#reset-confirm').hidden = false; $('#reset-btn').hidden = true; return; }
   else if (act === 'reset-no') { $('#reset-confirm').hidden = true; $('#reset-btn').hidden = false; return; }
   else if (act === 'reset-yes') {
+    if (evTimer) keepEvents();
     plan = D.clone(DEFAULTS);
+    adoptShared();
     $('#reset-confirm').hidden = true; $('#reset-btn').hidden = false;
     dirty = true; renderAll(); scheduleSave(); return;
   } else return;
@@ -830,6 +832,10 @@ function adoptShared() {
 }
 const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 let evTimer = null, evState = null, evSending = false, ownEvents = 0;
+function keepEvents() {
+  const doc = shared.eventsDoc;
+  doc.plan.events = window.Events.fromDecision(doc.plan.events || [], (plan.events || []).filter(e => !e.local), ID, KEYS);
+}
 function eventsChanged() {
   if (!shared) return;
   evState = 'saving';
@@ -840,7 +846,7 @@ function eventsChanged() {
     evSending = true;
     let failed = null;
     const doc = shared.eventsDoc, base = doc.savedAt;
-    doc.plan.events = window.Events.fromDecision(doc.plan.events || [], (plan.events || []).filter(e => !e.local), ID, KEYS);
+    keepEvents();
     const next = { savedAt: new Date().toISOString(), plan: doc.plan };
     try {
       ownEvents = Date.now();

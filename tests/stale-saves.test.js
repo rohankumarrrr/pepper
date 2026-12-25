@@ -60,6 +60,8 @@ async function dashboard(docs) {
   await R.settle();
   R.change = async value => { R.dom.fire('change', { type: 'number', value: String(value), dataset: { path: 'options.northwind.equity.priceGrowth', kind: 'num' }, closest: () => null }); };
   R.addItem = () => R.dom.fire('click', { closest: sel => (sel === '[data-act]' ? { dataset: { act: 'add-event' } } : null) });
+  R.act = (act, idx) => R.dom.fire('click', { closest: sel => (sel === '[data-act]' ? { dataset: { act, idx } } : null) });
+  R.shared = async () => (await R.stored('plans/events')).plan.events.map(e => (e.label === 'New item' ? Object.assign({}, e, { id: 'new' }) : e));
   R.items = () => (R.html('#panel-inputs').match(/>New item<\/textarea>/g) || []).length;
   R.storedItems = async () => (await R.stored('plans/events')).plan.events.filter(e => e.label === 'New item').length;
   R.growth = async () => ((((await R.stored(`plan/${OFFER}`)).plan.options || {}).northwind || {}).equity || {}).priceGrowth;
@@ -81,6 +83,50 @@ for (const [when, first] of [['before', true], ['after', false]]) {
     assert.deepStrictEqual([await R.growth(), R.items(), await R.storedItems()], [9, 1, 1]);
   });
 }
+
+const EVENT_EDITS = {
+  'adding an event': R => R.act('add-event'),
+  'editing an event': R => R.dom.fire('change', { type: 'number', value: '-321', dataset: { path: 'events.0.amount', kind: 'num' }, closest: () => null }),
+  'deleting an event': R => R.act('del-event', 0),
+};
+for (const [what, edit] of Object.entries(EVENT_EDITS)) {
+  test(`Reset to defaults leaves Pepper’s own events alone, before and after ${what}`, async () => {
+    const plain = await dashboard(), had = await plain.shared();
+    await edit(plain); await plain.settle();
+    const want = await plain.shared();
+    assert.ok(had.length > 3 && want.length >= had.length - 1, 'the demo has events to lose');
+    assert.notDeepStrictEqual(want, had);
+
+    const after = await dashboard();
+    after.act('reset-yes'); await after.settle();
+    assert.deepStrictEqual(await after.shared(), had, 'Reset alone');
+    await edit(after); await after.settle();
+    assert.deepStrictEqual([await after.shared(), after.said()], [want, SAVED], 'then the edit');
+
+    const waiting = await dashboard();
+    await edit(waiting); waiting.act('reset-yes'); await waiting.settle();
+    assert.deepStrictEqual([await waiting.shared(), waiting.said()], [want, SAVED], 'Reset while the edit waits to be saved');
+
+    const sending = await dashboard(), gate = sending.hold('PUT plans/events');
+    await edit(sending);
+    await sending.until(() => gate.asked);
+    sending.act('reset-yes');
+    await gate.release();
+    assert.deepStrictEqual([await sending.shared(), sending.said()], [want, SAVED], 'Reset while the edit is being saved');
+    await edit(sending); await sending.settle();
+    assert.strictEqual((await sending.shared()).length, 2 * want.length - had.length, 'and one more edit after that');
+    for (const R of [plain, after, waiting, sending]) assert.deepStrictEqual([R.puts.filter(p => p.status !== 200), errors(R)], [[], []]);
+  });
+}
+
+test('after Reset to defaults a simulation shows what a fresh load of it shows, Settings included', async () => {
+  const docs = d => { const A = d['profile/assumptions']; d['profile/assumptions'] = Object.assign({}, A, { investReturn: A.investReturn + 3, inflation: A.inflation + 1 }); };
+  const parts = R => ['#hero', '#panel-overview', '#panel-ledger', '#panel-inputs', '#levers'].map(R.html), fresh = parts(await dashboard(docs)), R = await dashboard(docs);
+  await R.change(14); await R.settle();
+  assert.notDeepStrictEqual(parts(R), fresh);
+  R.act('reset-yes'); await R.settle();
+  assert.deepStrictEqual(parts(R), fresh);
+});
 
 test('what changed elsewhere while a change here was unsaved shows once it’s saved', async () => {
   const R = await dashboard();
