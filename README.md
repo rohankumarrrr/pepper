@@ -122,6 +122,15 @@ npm install
 npm run deploy
 ```
 
+**If you ran Pepper before December 25, 2026:** your plan had one entry for your federal and state tax refunds together. The first time you open Pepper after updating, it replaces that entry with one for each return. The plan as it was stays in your database, which keeps the last 200 versions of every document. To read it on your computer:
+
+```sh
+cd worker
+npx wrangler d1 execute pepper --local --json --command "SELECT body FROM revisions WHERE key = 'plans/events' AND body NOT LIKE '%\"agency\":%' ORDER BY updated_at DESC LIMIT 1"
+```
+
+For the Pepper you put online, use your `workerName` in place of `pepper`, and `--remote -c wrangler.deploy.json` in place of `--local`.
+
 ## What it knows about taxes
 
 Pepper estimates. It isn't a tax preparer, and nothing in it is financial or tax advice. Check anything that matters before you act on it.

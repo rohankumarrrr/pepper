@@ -1,7 +1,9 @@
 'use strict';
 const test = require('node:test');
 const assert = require('node:assert');
-const { Demo, D, TODAY, lately, docOf, put, hubTab, sameAsFresh } = require('./helpers/live.js');
+const fs = require('node:fs');
+const path = require('node:path');
+const { Demo, D, TODAY, root, lately, docOf, put, hubTab, sameAsFresh } = require('./helpers/live.js');
 const AL = require('../core/alerts.js');
 const B = require('../core/budget.js');
 const FC = require('../core/forecast.js');
@@ -171,4 +173,38 @@ test('opening Pepper splits a saved combined refund once, on every page, and lea
   await typed.since(() => typed.drawnWith().ctx.applyTaxToPlan(typed.drawnWith().ctx.taxResult(2026)));
   assert.notStrictEqual(await ny(), 350);
   assert.ok(!typed.view().includes('figure you typed'));
+});
+
+const README_READS_BACK = /--command "(SELECT body FROM revisions [^\n]+)"\n/;
+const onCombined = async versioned => {
+  const store = await lately(), legacy = { 'plans/events': await docOf(store, 'plans/events'), 'taxes/2026/estimate': await docOf(store, 'taxes/2026/estimate') };
+  asItWas(legacy);
+  if (!versioned) delete legacy['plans/events'].savedAt;
+  await store.putDoc('plans/events', JSON.stringify(legacy['plans/events']), {});
+  return { store, was: legacy['plans/events'].plan.events, stored: async () => (await docOf(store, 'plans/events')).plan.events };
+};
+for (const versioned of [true, false]) test(`two pages opened at the same moment split a combined refund once, as one page alone does${versioned ? '' : ', on a plan saved before plans had versions'}`, async () => {
+  const alone = await onCombined(versioned), { store, was, stored } = await onCombined(versioned);
+  await hubTab({ store: alone.store, hash: '#budget' });
+  let arrived = 0, letGo;
+  const both = new Promise(yes => { letGo = yes; }), held = async (method, key) => { if (method !== 'PUT' || key !== 'plans/events') return; if (++arrived === 2) letGo(); await both; };
+  const pages = await Promise.all(['#budget', '#taxes'].map(hash => hubTab({ store, hash, before: held })));
+  for (const T of pages) await T.quiet();
+  const turnedDown = T => T.net.refused.filter(k => k === 'plans/events').length;
+  assert.strictEqual(arrived, 2, 'both pages tried to save the split, once each');
+  assert.deepStrictEqual(pages.map(turnedDown).sort(), [0, 1], 'and one of them was refused');
+  const now = await stored(), others = events => events.filter(e => e.source !== SOURCE);
+  assert.deepStrictEqual(now, await alone.stored());
+  assert.deepStrictEqual(now.filter(e => e.source === SOURCE).map(e => e.id), ['tr', 'tax-ny']);
+  assert.deepStrictEqual(others(now), others(was));
+  for (const T of pages) { T.net.before = null; await sameAsFresh(T, store, 'after both opened'); }
+  const refused = pages.find(turnedDown);
+  await refused.go('#budget');
+  await refused.since(() => refused.W.BudgetPage.edit(refused.drawnWith().budget, E => E.add(refused.drawnWith().ctx.summary().period, true, { label: 'Bike repair', amount: 45, date: TODAY })));
+  const later = await stored();
+  assert.deepStrictEqual(later.filter(e => e.label !== 'Bike repair'), now);
+  assert.strictEqual(later.length, now.length + 1, 'the refused page still saves what you change next');
+  const [, sql] = README_READS_BACK.exec(fs.readFileSync(path.join(root, 'README.md'), 'utf8'));
+  const { results } = await store.db.prepare(sql.replaceAll('\\"', '"')).all();
+  assert.deepStrictEqual(results.map(r => JSON.parse(r.body).plan.events), [was], 'the README’s command reads back the plan as it was before the split');
 });

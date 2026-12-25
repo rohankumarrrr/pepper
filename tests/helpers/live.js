@@ -82,7 +82,7 @@ const CHANGES = {
 };
 
 async function hubTab(o) {
-  const store = o.store, build = 'v1', net = { up: true, socket: true, answers: true, broken: false, hang: false, mute: false, requests: [], refused: [], sockets: [], bytes: 0, moves: 0, before: null, beforeHub: null, afterHub: null };
+  const store = o.store, build = 'v1', net = { up: true, socket: true, answers: true, broken: false, hang: false, mute: false, requests: [], refused: [], sockets: [], bytes: 0, moves: 0, before: o.before || null, beforeHub: null, afterHub: null };
   const send = (ws, m) => queueMicrotask(() => { if (!ws.gone) ws.onmessage({ data: typeof m === 'string' ? m : JSON.stringify(m) }); });
   class FakeSocket {
     constructor() {
