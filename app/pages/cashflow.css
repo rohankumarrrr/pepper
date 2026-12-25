@@ -1,0 +1,97 @@
+.mp-grid { stroke: var(--card-edge); stroke-width: 1; }
+.mp-hatch { stroke: var(--ink-hi); stroke-opacity: .07; stroke-width: 1.5; }
+.mp-plan { stroke: var(--ink-2); stroke-width: 1.5; stroke-linecap: round; }
+.mp-band, .mp-m [data-ck] { transition: opacity var(--t-fast) var(--ease); }
+.mp-band.faded, .mp-m [data-ck].faded { opacity: .15; }
+.cf-show { margin-top: 14px; }
+.mp-today { stroke: var(--ink-hi); stroke-opacity: .35; stroke-width: 1; stroke-dasharray: 2 3; }
+.mp-base { stroke: var(--field-edge); stroke-width: 1; }
+.mp-ax { fill: var(--ink-3); font-size: 11px; font-variant-numeric: tabular-nums; }
+.mp-ax.hi { fill: var(--ink); }
+.mp-guide { stroke: var(--ink-hi); stroke-opacity: .35; stroke-width: 1; }
+.mp-dot { fill: var(--canvas); stroke: var(--ink-hi); stroke-width: 2; }
+.mp-halo { fill: none; stroke: var(--ink-hi); stroke-opacity: .3; }
+.mp-m { transition: opacity var(--t-fast) var(--ease); }
+.mp-m.dim { opacity: .4; }
+.kb-scrub:focus-visible { outline: 2px solid var(--acc); outline-offset: 4px; border-radius: 6px; }
+
+.cf-band { fill: var(--ink-hi); fill-opacity: .05; }
+.cf-job { stroke: var(--good); stroke-opacity: .6; stroke-dasharray: 2 3; }
+.cf-zero { stroke: var(--ink-3); stroke-dasharray: 3 4; }
+.cf-fill { fill: var(--acc); fill-opacity: .11; }
+.cf-fill.bad { fill: var(--bad); fill-opacity: .13; }
+.cf-line { fill: none; stroke: var(--acc-ink); stroke-width: 2; stroke-linejoin: round; stroke-dasharray: 6 4; }
+.cf-line.bad { stroke: var(--bad); }
+.cf-past { fill: none; stroke: var(--ink-hi); stroke-width: 2.5; stroke-linejoin: round; stroke-linecap: round; }
+.cf-today { stroke: var(--ink-hi); stroke-opacity: .45; }
+.cf-low { fill: var(--bad); }
+.cf-low-halo { fill: none; stroke: var(--bad); stroke-opacity: .35; }
+.cf-num { fill: var(--ink); font-variant-numeric: tabular-nums; }
+.cf-tick { stroke: var(--ink-3); stroke-width: 1.5; stroke-linecap: round; }
+.cf-tick.hi { stroke: var(--ink); stroke-width: 2; }
+.cf-tick.bad { stroke: var(--bad-ink); stroke-width: 2; }
+.cf-lane-l text { fill: var(--ink-2); font-size: 12px; font-weight: 500; }
+.cf-lane-t { fill: var(--ink); font-size: 11px; }
+.cf-pay { fill: var(--good); fill-opacity: .85; }
+.cf-pay-t { fill: var(--canvas); font-size: 11px; font-weight: 600; }
+
+.cf-main .ch { flex-wrap: wrap; }
+.cf-seg-d { margin-left: auto; }
+.cf-seg-p, .cf-hero, .cf-keys { display: none; }
+.cf-chart { min-height: 336px; }
+.cf-lanes { margin-top: 12px; border-top: 1px solid var(--card-edge); }
+.cf-lanes svg { display: block; width: 100%; height: auto; overflow: visible; }
+
+.cf-low-card .figl { margin-top: 6px; }
+.cf-low-card .figl.bad { color: var(--bad-ink); }
+.cf-low-card .sub { margin-top: 4px; }
+.cf-low-card .btn { margin-top: 18px; }
+.cf-say { margin-top: 16px; color: var(--ink); }
+.cf-say b { color: var(--ink-hi); font-weight: 600; }
+.cf-say2 { margin-top: 2px; color: var(--ink-2); }
+
+.cf-stats { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; }
+.cf-stats .lbl { display: flex; align-items: center; gap: 6px; }
+.cf-stats .figm { margin-top: 2px; }
+.cf-stats .figm.bad { color: var(--bad-ink); }
+.cf-bars { margin-top: 16px; min-height: 146px; }
+.cf-bars-l { margin-top: 18px; min-height: 240px; }
+.cf-cbars { margin-bottom: 8px; min-height: 170px; }
+.cf-legend { display: flex; align-items: center; gap: 14px; margin-left: auto; }
+.cf-legend span { display: flex; align-items: center; gap: 6px; }
+.cf-legend i { width: 8px; height: 8px; border-radius: 2px; }
+.cf-legend i.pale { opacity: .45; }
+.cf-pager { align-items: center; }
+.cf-pager button:disabled { opacity: .35; cursor: default; }
+.cf-y { padding: 0 6px; font-size: 13px; font-weight: 600; color: var(--ink-hi); }
+.cf-year .ch { flex-wrap: wrap; }
+
+.cf-cat { gap: 12px; }
+.cf-cat.off { opacity: .45; }
+.cf-share { width: 140px; flex: none; display: flex; align-items: center; gap: 10px; }
+.cf-share .meter { flex: 1; height: 4px; }
+.cf-share .sub { width: 32px; text-align: right; }
+.cf-cat .amt { width: 76px; flex: none; }
+
+@media (max-width: 900px) {
+  .cf-main { background: none; border: 0; padding: 0; overflow: visible; }
+  .cf-main .ch { display: none; }
+  .cf-hero { display: block; margin-top: 4px; }
+  .cf-hero .lbl { font-size: 13px; line-height: 18px; }
+  .cf-hero .figl { margin-top: 2px; }
+  .cf-hero .sub { margin-top: 2px; white-space: normal; }
+  .cf-hero .hi { color: var(--ink); }
+  .cf-chart { width: auto; margin: 10px calc(-1 * var(--gutter)) 0; min-height: 226px; }
+  .cf-say2 { display: none; }
+  .cf-seg-p { display: flex; margin-top: 4px; }
+  .cf-seg-p .seg { display: flex; width: 100%; }
+  .cf-seg-p .seg button { flex: 1; height: 34px; font-size: 14px; line-height: 34px; }
+  .cf-keys { display: flex; gap: 8px; margin: 12px calc(-1 * var(--gutter)) 0; padding: 0 var(--gutter); overflow-x: auto; scrollbar-width: none; }
+  .cf-keys::-webkit-scrollbar { display: none; }
+  .cf-key { display: inline-flex; align-items: center; gap: 7px; height: 30px; padding: 0 12px; border-radius: 15px; background: var(--field); box-shadow: inset 0 0 0 1px var(--card-edge); font-size: 13px; line-height: 18px; color: var(--ink); white-space: nowrap; flex: none; }
+  .cf-key .pdot { width: 8px; height: 8px; }
+  .cf-low-card .btn { width: 100%; height: 50px; border-radius: 16px; font-size: 16px; font-weight: 600; }
+  .cf-movers .circ { display: none; }
+  .cf-share { width: 84px; }
+  .cf-share .sub { display: none; }
+}

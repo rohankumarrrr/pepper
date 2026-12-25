@@ -1,0 +1,7 @@
+DEV=1
+OWNER_EMAIL=you@example.com
+TIME_ZONE=America/New_York
+PLAID_CLIENT_ID=
+PLAID_SECRET=
+PLAID_ENV=production
+LOGO_DEV_KEY=

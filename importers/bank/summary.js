@@ -1,0 +1,424 @@
+const round2 = v => Math.round(v * 100) / 100;
+const DAY = 86400000;
+const dnum = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY;
+const dstr = n => new Date(n * DAY).toISOString().slice(0, 10);
+const localDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+const EV = require('../../core/events.js');
+const INV = require('../../core/investments.js');
+const TAX_PAYMENT = /\birs\b|us ?treas|usataxpymt|dept?\.? of rev|department of revenue|franchise tax|div(ision)? of tax|taxation|\btax pay|nys dtf|nj div|comptroller/i;
+const RATE_CYCLES = 6, CYCLE_OFF_APY = 0.10, DEPOSIT_DAYS = 120;
+const depositsFrom = today => dstr(dnum(today) - DEPOSIT_DAYS);
+
+function matchAccounts(bankAccounts, ledgerAccounts) {
+  const eq = (a, b) => String(a || '').toLowerCase() === String(b || '').toLowerCase();
+  const has = (a, b) => String(a || '').toLowerCase().includes(String(b || '').toLowerCase());
+  const byAccount = {}, missing = [], ambiguous = [];
+  for (const L of ledgerAccounts) {
+    const s = L.bank;
+    if (!s) continue;
+    const hits = bankAccounts.filter(c => (!s.institution || eq(c.institution_name, s.institution)) && (!s.type || eq(c.account_type, s.type)) &&
+      (!s.subtype || eq(c.subtype, s.subtype)) && (!s.mask || eq(c.mask, s.mask)) && (!s.id || c.account_id === s.id) && (!s.name || has(c.name, s.name) || has(c.official_name, s.name)));
+    if (hits.length === 1) byAccount[hits[0].account_id] = L;
+    else if (hits.length) ambiguous.push(L.id);
+    else if (L.active !== false) missing.push(L.id);
+  }
+  const unknown = bankAccounts.filter(c => !byAccount[c.account_id] && !c.removed).map(c => `${c.name}${c.institution_name ? ' (' + c.institution_name + ')' : ''}`);
+  return { byAccount, missing, ambiguous, unknown };
+}
+function keyFor(t, catMap) {
+  const own = t.transaction_id && (catMap.txnOverrides || {})[t.transaction_id];
+  if (own && own.key) return own.key === 'ignore' ? null : /^events\//.test(own.key) ? { key: own.key, month: 'events' } : { key: own.key };
+  if (catMap.claimed) { if (t.transaction_id && catMap.claimed[t.transaction_id]) return { key: catMap.claimed[t.transaction_id], month: 'events' }; }
+  else for (const c of catMap.claims || []) if (claimed(t, c)) return { key: c.key, month: 'events' };
+  const merchant = [t.normalized_merchant, t.name, t.original_clean_name].filter(Boolean).join(' ');
+  for (const r of catMap.merchantRules || []) if (new RegExp(r.pattern, 'i').test(merchant)) return { key: r.key };
+  let name = t.category_name;
+  if (!name || (catMap.uncategorized || []).includes(name)) {
+    const plaid = (t.plaid_category_strings || [])[0];
+    name = plaid && (catMap.plaidFallback || {})[plaid];
+    if (!name) return { key: 'uncategorized' };
+  }
+  const to = (catMap.map || {})[name] === undefined && (catMap.categories || []).some(c => c[0] === name) ? name : (catMap.map || {})[name];
+  if (to === undefined) return { key: 'other', unmapped: name };
+  if (to === 'ignore') return null;
+  if (to === 'events') return { key: 'events/' + name, month: 'events' };
+  return { key: to };
+}
+function claimsOf(events) {
+  const pattern = n => { if (!n) return null; try { return new RegExp(n, 'i'); } catch (err) { return { test: s => s.toLowerCase().includes(String(n).toLowerCase()) }; } };
+  const one = (c, key, date, amount, once) => ({ key, category: c.category || null, name: pattern(c.name), min: c.min != null ? +c.min : null, max: c.max != null ? +c.max : null,
+    from: c.from || dstr(dnum(date) - (once ? 10 : 30)), to: c.to || null, amount, once });
+  const out = [];
+  for (const e of (events || []).filter(x => x && !x.archived && !x.expense)) {
+    const pays = Array.isArray(e.payments) ? e.payments : [];
+    if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.day(e.from || e.date), Math.abs(+e.amount || 0), false));
+    pays.forEach((p, k) => { if (p && p.claim && typeof p.claim === 'object' && !p.paid) out.push(one(Object.assign({ category: e.claim && e.claim.category }, p.claim), EV.claimKey(e, k), EV.day(p.date), Math.abs(+p.amount || 0), true)); });
+  }
+  return out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
+}
+function assignClaims(transactions, claims) {
+  const out = {}, got = {};
+  const spend = (transactions || []).filter(t => t.transaction_id && !t.plaid_deleted && +t.amount > 0)
+    .sort((a, b) => (String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : a.transaction_id < b.transaction_id ? -1 : 1));
+  for (const t of spend) for (const c of claims || []) {
+    if ((c.once ? got[c.key] > 0 : (got[c.key] || 0) >= c.amount - 0.5) || !claimed(t, c)) continue;
+    out[t.transaction_id] = c.key; got[c.key] = (got[c.key] || 0) + +t.amount;
+    break;
+  }
+  return out;
+}
+function claimed(t, c) {
+  const date = String(t.date).slice(0, 10), amount = +t.amount || 0;
+  if (amount <= 0 || date < c.from || (c.to && date > c.to)) return false;
+  if (c.category && String(t.category_name || '').toLowerCase() !== c.category.toLowerCase()) return false;
+  if (c.min != null && amount < c.min) return false;
+  if (c.max != null && amount > c.max) return false;
+  if (c.name && !c.name.test([t.normalized_merchant, t.name, t.original_clean_name].filter(Boolean).join(' '))) return false;
+  return true;
+}
+function incomeKind(t, catMap) {
+  const cat = t.category_name || '', plaid = (t.plaid_category_strings || []).join('/'), name = `${t.name || ''} ${t.normalized_merchant || ''}`;
+  if (/payroll|paycheck|salary|wages|income/i.test(cat) || /Payroll/i.test(plaid)) return 'pay';
+  if (/interest|dividend/i.test(cat) || /Interest/i.test(plaid)) return 'interest';
+  if (/tax ref|irs treas|us ?treas/i.test(name) || /Tax Refund/i.test(plaid)) return 'refund';
+  const k = keyFor(t, catMap);
+  if (k && k.key !== 'uncategorized') return null;
+  if (t.internal_transfer || /transfer|credit card/i.test(cat)) return null;
+  return k ? 'other' : null;
+}
+function monthComplete(month, dates, cacheFrom, cacheThrough) {
+  const first = month + '-01', lastDay = dstr(dnum(dstr(dnum(first) + 31).slice(0, 7) + '-01') - 1);
+  if (first < cacheFrom || lastDay > cacheThrough || !dates.length) return false;
+  const pts = [dnum(first) - 1].concat(dates.map(dnum), [dnum(lastDay) + 1]);
+  for (let k = 1; k < pts.length; k++) if (pts[k] - pts[k - 1] > 7) return false;
+  return true;
+}
+
+function interestAccount(o) {
+  const posted = (o.txns || []).filter(t => !t.pending && !t.plaid_deleted)
+    .map(t => ({ date: String(t.date).slice(0, 10), amount: +t.amount || 0, interest: /Interest Earned/i.test((t.plaid_category_strings || []).join('/')) }));
+  const pays = posted.filter(t => t.interest && t.amount < 0 && t.date <= o.today).map(t => ({ date: t.date, amount: round2(-t.amount) })).sort((a, b) => (a.date < b.date ? -1 : 1));
+  if (!pays.length) return null;
+  const B = o.balanceDate || o.today;
+  const closing = d => round2(posted.reduce((a, t) => a + (t.date > d && t.date <= B ? t.amount : t.date > B && t.date <= d ? -t.amount : 0), o.balance));
+  const sumDays = (from, to) => { let s = 0; for (let n = dnum(from); n <= dnum(to); n++) s += closing(dstr(n)); return round2(s); };
+  const payDay = Math.max(...pays.slice(-3).map(p => +p.date.slice(8, 10)));
+  const dayIn = ym => { const dim = new Date(Date.UTC(+ym.slice(0, 4), +ym.slice(5, 7), 0)).getUTCDate(); return `${ym}-${String(Math.min(payDay, dim)).padStart(2, '0')}`; };
+  const apyDay = o.apy ? Math.pow(1 + o.apy / 100, 1 / 365) - 1 : null;
+  const cycles = [];
+  for (let k = pays.length - 1; k >= 1 && cycles.length < RATE_CYCLES; k--) {
+    const from = dayIn(pays[k - 1].date.slice(0, 7)), to = dstr(dnum(dayIn(pays[k].date.slice(0, 7))) - 1);
+    if (!o.from || from < o.from || to > o.today || from > to) continue;
+    const balanceDays = sumDays(from, to), rate = balanceDays > 0 ? pays[k].amount / balanceDays : 0;
+    cycles.unshift({ from, to, paid: pays[k].amount, on: pays[k].date, balanceDays, dailyRate: rate, used: rate > 0 && (!apyDay || Math.abs(rate / apyDay - 1) <= CYCLE_OFF_APY) });
+  }
+  const used = cycles.filter(c => c.used);
+  const pooled = used.length ? used.reduce((a, c) => a + c.paid, 0) / used.reduce((a, c) => a + c.balanceDays, 0) : null;
+  const dailyRate = pooled || apyDay;
+  if (!dailyRate) return null;
+  const last = pays[pays.length - 1], from = dayIn(last.date.slice(0, 7));
+  return {
+    account: o.account, lastPayment: last, payments: pays.slice(-6), payDay,
+    apy: o.apy || null, dailyRate, monthlyRate: Math.pow(1 + dailyRate, 365 / 12) - 1,
+    rateFrom: pooled ? (used.length === 1 ? 'last cycle' : 'recent cycles') : 'account name', cycles,
+    balance: round2(closing(o.today)), cycle: { from, through: o.today, balanceDays: from <= o.today ? sumDays(from, o.today) : 0 },
+  };
+}
+
+function heldInCardBalance(card, pendingRows) {
+  if (card.account_type !== 'credit' || !(+card.limit > 0) || !(+card.available_balance > 0) || card.current_balance == null) return [];
+  const cents = v => Math.round(v * 100), charges = pendingRows.filter(r => r.amount > 0);
+  const stillPendingAtBank = cents(+card.limit - +card.current_balance - +card.available_balance);
+  const held = charges.reduce((a, r) => a + cents(r.amount), 0) - stillPendingAtBank;
+  if (held <= 0) return [];
+  const reachedFrom = new Map([[0, null]]);
+  for (const r of charges) { const c = cents(r.amount); for (const s of [...reachedFrom.keys()]) if (s + c <= held && !reachedFrom.has(s + c)) reachedFrom.set(s + c, [s, r]); }
+  const rows = [];
+  if (reachedFrom.has(held)) for (let s = held; s; s = reachedFrom.get(s)[0]) rows.push(reachedFrom.get(s)[1]);
+  return rows;
+}
+
+const ROWS_KEPT_DAYS = 400;
+function summarize(input) {
+  const { today, pulledAt, cacheInfo, connections, accounts, history, transactions, catMap, ledgerAccounts, periods } = input;
+  const CATS = catMap.categories.map(c => c[0]);
+  const M = matchAccounts(accounts, ledgerAccounts);
+  const spendAccount = id => { const L = M.byAccount[id]; return L && (L.bucket === 'cash' || L.bucket === 'card'); };
+  const cacheFrom = input.wholeFrom || (cacheInfo.oldest_transaction_date || '').slice(0, 10), cacheThrough = (cacheInfo.newest_transaction_date || '').slice(0, 10);
+  const open = (periods || []).filter(p => p.end >= today);
+  const starts = open.map(p => dstr(dnum(p.start) - 45))
+    .concat(...open.map(p => (p.reserves || []).map(r => r.countFrom).filter(Boolean)))
+    .concat(...open.map(p => Object.values(p.eventNotes || {}).map(n => n && n.countFrom).filter(Boolean)));
+  const lastMonth = dstr(dnum(today.slice(0, 7) + '-01') - 1).slice(0, 7) + '-01';
+  const dailyFrom = starts.concat(dstr(dnum(today) - ROWS_KEPT_DAYS)).sort()[0];
+  const coveredFrom = input.feedFrom || cacheFrom, rewriteFrom = coveredFrom && coveredFrom > dailyFrom ? coveredFrom : dailyFrom;
+  const periodStart = open.length ? open.map(p => p.start).sort()[0] : today;
+  const uncFrom = open.length ? periodStart : lastMonth;
+
+  const monthTotals = {}, monthCount = {}, monthDates = {}, daily = {}, unmapped = {}, pendingBy = {}, pendingRows = {}, purchases = [];
+  let pendingCount = 0, uncCount = 0, uncNet = 0;
+  for (const t of transactions) {
+    const date = String(t.date).slice(0, 10), month = date.slice(0, 7);
+    (monthDates[month] = monthDates[month] || new Set()).add(date);
+    if (!spendAccount(t.account_id) || t.plaid_deleted) continue;
+    const amount = +t.amount || 0;
+    if (t.pending) {
+      const L = M.byAccount[t.account_id], p = pendingBy[L.id] = pendingBy[L.id] || { account: L.id, net: 0, count: 0, inBalance: false };
+      p.net += amount; p.count++;
+      (pendingRows[t.account_id] = pendingRows[t.account_id] || []).push({ id: t.transaction_id, account: L.id, amount });
+    }
+    const k = keyFor(t, catMap);
+    if (!k) continue;
+    if (k.key === 'uncategorized') { if (date >= uncFrom && !(amount < 0 && incomeKind(t, catMap) === 'other')) { uncCount++; uncNet += amount; } continue; }
+    if (k.unmapped) unmapped[k.unmapped] = (unmapped[k.unmapped] || 0) + 1;
+    if (t.pending) pendingCount++;
+    const mk = k.month || k.key;
+    const mt = monthTotals[month] = monthTotals[month] || {};
+    mt[mk] = (mt[mk] || 0) + amount;
+    monthCount[month] = (monthCount[month] || 0) + 1;
+    if (date >= dailyFrom) {
+      const d = daily[date + '|' + k.key] = daily[date + '|' + k.key] || { date, key: k.key, amount: 0, count: 0 }; d.amount += amount; d.count++;
+      purchases.push({ id: t.transaction_id, date, key: k.key, amount: round2(amount), name: t.name || t.normalized_merchant || '', account: M.byAccount[t.account_id].id, pending: !!t.pending });
+    }
+  }
+  const depFrom = depositsFrom(today), interestByMonth = {}, incomeByMonth = {}, droppedPending = [], taxPayments = [];
+  const depositOf = t => {
+    const L = M.byAccount[t.account_id], date = String(t.date).slice(0, 10), amount = +t.amount || 0, cats = (t.plaid_category_strings || []).join('/');
+    if (!L || t.plaid_deleted || amount >= 0 || date < depFrom) return null;
+    const ik = spendAccount(t.account_id) ? incomeKind(t, catMap) : null;
+    if (ik !== 'other' && !(L.bucket === 'cash' && (-amount >= 20 || /Interest/i.test(cats)))) return null;
+    return { id: t.transaction_id, date, amount: round2(-amount), name: t.name || t.normalized_merchant || '', account: L.id, pending: !!t.pending,
+      kind: /Payroll/i.test(cats) ? 'payroll' : /Interest/i.test(cats) ? 'interest' : /tax|treas|irs/i.test(`${cats} ${t.name}`) ? 'tax' : 'other', income: ik === 'other' };
+  };
+  const deposits = transactions.map(depositOf).filter(Boolean);
+  for (const t of transactions) {
+    const L = M.byAccount[t.account_id], date = String(t.date).slice(0, 10), amount = +t.amount || 0;
+    if (!L) continue;
+    if (t.plaid_deleted && t.pending && date >= depFrom) droppedPending.push(t.transaction_id);
+    if (t.plaid_deleted) continue;
+    if (amount > 0 && L.bucket === 'cash' && date >= depFrom && TAX_PAYMENT.test(`${t.name} ${t.category_name || ''}`)) taxPayments.push({ id: t.transaction_id, date, amount: round2(amount), name: t.name || '' });
+    if (amount >= 0) continue;
+    const cats = (t.plaid_category_strings || []).join('/');
+    if (/Interest Earned/i.test(cats)) interestByMonth[date.slice(0, 7)] = round2((interestByMonth[date.slice(0, 7)] || 0) - amount);
+    const ik = L.bucket === 'cash' ? incomeKind(t, catMap) : null;
+    if (ik) {
+      const m = incomeByMonth[date.slice(0, 7)] = incomeByMonth[date.slice(0, 7)] || { pay: 0, interest: 0, refund: 0, other: 0 };
+      m[ik] = round2(m[ik] - amount);
+      const who = ik === 'pay' ? String(t.normalized_merchant || t.name || '').replace(/\s+(inc|llc|corp|payroll)\b.*$/i, '').trim().replace(/\b([A-Z])([A-Z]+)\b/g, (w, a, b) => a + b.toLowerCase()) : '';
+      if (who && !(m.payFrom = m.payFrom || []).includes(who)) m.payFrom.push(who);
+    }
+  }
+  const readFrom = {};
+  for (const t of transactions) { const L = M.byAccount[t.account_id], date = String(t.date).slice(0, 10); if (L && !(readFrom[L.id] <= date)) readFrom[L.id] = date; }
+  const unread = d => !d.pending && d.date >= depFrom && !(readFrom[d.account] <= d.date), listed = new Set(deposits.map(d => d.id));
+  for (const d of input.lastDeposits || []) if (!listed.has(d.id) && unread(d)) deposits.push(d);
+
+  const months = Object.keys(monthTotals).sort().map(m => {
+    const totals = {};
+    for (const c of CATS.concat(['events', 'business', 'debt'])) totals[c] = round2((monthTotals[m] || {})[c] || 0);
+    return { month: m, complete: monthComplete(m, [...(monthDates[m] || [])].sort(), cacheFrom, cacheThrough), totals, txnCount: monthCount[m] || 0 };
+  });
+
+  const toLedgerBalance = (c, v) => round2((c && (c.account_type === 'credit' || c.account_type === 'loan') ? -1 : 1) * (+v || 0));
+  const lastReading = {};
+  for (const h of history) { const d = String(h.date).slice(0, 10); if (d <= today && (!lastReading[h.account_id] || d > lastReading[h.account_id])) lastReading[h.account_id] = d; }
+  const syncedOn = {};
+  for (const n of (connections || {}).connections || []) {
+    const t = n.last_transactions_update ? new Date(n.last_transactions_update) : null;
+    if (t && !isNaN(t)) syncedOn[n.institution_id || n.institution_name] = localDay(t);
+  }
+  const balances = [], skipped = [];
+  for (const c of accounts) {
+    const L = M.byAccount[c.account_id];
+    if (!L) continue;
+    const changed = lastReading[c.account_id] || (c.latest_balance_update ? String(c.latest_balance_update).slice(0, 10) : null);
+    const synced = !c.removed && L.active !== false && syncedOn[c.institution_id || c.institution_name];
+    const asOf = changed && synced && synced > changed && synced <= today ? synced : changed;
+    if (!asOf) { skipped.push(L.id); continue; }
+    balances.push({ account: L.id, bucket: L.bucket, balance: toLedgerBalance(c, c.current_balance), asOf, active: L.active !== false });
+  }
+
+  const series = {}, bucketOf = {};
+  for (const h of history) {
+    const L = M.byAccount[h.account_id];
+    if (!L || L.active === false) continue;
+    bucketOf[L.id] = L.bucket;
+    (series[L.id] = series[L.id] || {})[String(h.date).slice(0, 10)] = toLedgerBalance(accounts.find(x => x.account_id === h.account_id), h.current_balance);
+  }
+  const noHistory = balances.filter(b => b.active && !series[b.account]).map(b => b.account);
+  for (const b of balances) if (noHistory.includes(b.account)) { series[b.account] = { [b.asOf]: b.balance }; bucketOf[b.account] = b.bucket; }
+  const ids = Object.keys(series);
+  const firstOf = id => Object.keys(series[id]).sort()[0];
+  const multi = ids.filter(id => Object.keys(series[id]).length > 1);
+  const nwStart = (multi.length ? multi : ids).map(firstOf).sort().pop() || null;
+  const netWorth = [];
+  if (nwStart) {
+    const last = {};
+    for (const id of ids) { const ds = Object.keys(series[id]).sort(); last[id] = series[id][ds.filter(d => d <= nwStart).pop() || ds[0]]; }
+    for (let n = dnum(nwStart); n <= dnum(today); n++) {
+      const d = dstr(n);
+      for (const id of ids) if (series[id][d] != null) last[id] = series[id][d];
+      const part = bks => round2(ids.filter(id => bks.includes(bucketOf[id])).reduce((a, id) => a + last[id], 0));
+      netWorth.push({ date: d, netWorth: round2(ids.reduce((a, id) => a + last[id], 0)),
+        cash: part(['cash', 'card']), brokerage: part(['brokerage']), retirement: part(['roth', 'k401', 'ira']), loans: part(['loan']) });
+    }
+  }
+
+  const interestAccounts = [];
+  for (const L of ledgerAccounts.filter(a => a.active !== false && a.bucket === 'cash')) {
+    const c = accounts.find(a => M.byAccount[a.account_id] === L);
+    if (!c) continue;
+    const own = (input.interestTransactions || {})[c.account_id];
+    const txns = own ? own.transactions : transactions.filter(t => t.account_id === c.account_id);
+    const apy = String(c.official_name || c.name || '').match(/(\d+(?:\.\d+)?)\s*%\s*APY/i);
+    const ia = interestAccount({ account: L.id, balance: +c.current_balance || 0, balanceDate: String(c.latest_balance_update || today).slice(0, 10), today, txns,
+      from: own ? own.from : (cacheInfo.oldest_transaction_date || '').slice(0, 10), apy: apy ? +apy[1] : null });
+    if (ia) interestAccounts.push(ia);
+  }
+
+  const statements = [];
+  for (const L of ledgerAccounts.filter(a => a.active !== false && a.bucket === 'card' && a.statement)) {
+    const st = L.statement, day = +today.slice(8, 10);
+    const ym = day > st.closes ? today.slice(0, 7) : dstr(dnum(today.slice(0, 7) + '-01') - 1).slice(0, 7);
+    const dim = (y, m) => new Date(Date.UTC(y, m, 0)).getUTCDate();
+    let closedOn = `${ym}-${String(Math.min(st.closes, dim(+ym.slice(0, 4), +ym.slice(5, 7)))).padStart(2, '0')}`;
+    let dueOn;
+    if (st.due && st.due.daysAfter) dueOn = dstr(dnum(closedOn) + st.due.daysAfter);
+    else { const n = dstr(dnum(ym + '-01') + 32).slice(0, 7); dueOn = `${n}-${String(Math.min((st.due || {}).dayOfNextMonth || 1, dim(+n.slice(0, 4), +n.slice(5, 7)))).padStart(2, '0')}`; }
+    const fact = (input.statementFacts || {})[L.id], bank = fact && fact.closedOn && fact.balance != null && Math.abs(dnum(fact.closedOn) - dnum(closedOn)) <= 4 ? fact : null;
+    if (bank) { closedOn = bank.closedOn; if (bank.due) dueOn = bank.due; }
+    const after = dstr(dnum(closedOn) + 1);
+    const days = Object.keys(series[L.id] || {}).sort(), before = days.filter(d => d <= (days.includes(after) ? after : closedOn));
+    if (!before.length && !bank) { statements.push({ account: L.id, name: L.name, closedOn, dueOn, missing: true }); continue; }
+    const owedAtClose = bank ? round2(bank.balance) : round2(-series[L.id][before[before.length - 1]]);
+    const c = accounts.find(a => M.byAccount[a.account_id] === L), owedNow = c ? round2(-toLedgerBalance(c, c.current_balance)) : owedAtClose;
+    const isPayment = t => /Credit Card Payment/i.test(t.category_name || '') || /Payment|Transfer/i.test((t.plaid_category_strings || []).join('/'));
+    const since = transactions.filter(t => M.byAccount[t.account_id] === L && !t.pending && !t.plaid_deleted && !isPayment(t)
+      && (String(t.date).slice(0, 10) > closedOn || String(t.created_timestamp || '').slice(0, 10) > closedOn));
+    const posted = round2(since.reduce((a, t) => a + (+t.amount || 0), 0));
+    const credited = round2(-since.reduce((a, t) => a + Math.min(0, +t.amount || 0), 0));
+    const pendingPaid = -(input.pendingWithTransfers || []).filter(t => M.byAccount[t.account_id] === L && isPayment(t)).reduce((a, t) => a + Math.min(0, +t.amount || 0), 0);
+    const bankPaid = bank && +bank.lastPayment > 0 && bank.lastPaymentDate && bank.lastPaymentDate > closedOn ? round2(+bank.lastPayment) : 0;
+    const hasMoves = Array.isArray(input.moves) && !!c;
+    const postedPaid = hasMoves
+      ? -input.moves.filter(m => M.byAccount[m.account_id] === L && !m.pending && String(m.date).slice(0, 10) > closedOn && +m.amount < 0).reduce((a, m) => a + +m.amount, 0)
+      : Math.max(0, owedAtClose + posted - owedNow);
+    const paid = round2(Math.min(Math.max(postedPaid + pendingPaid, bankPaid), Math.max(0, owedAtClose)));
+    statements.push({ account: L.id, name: L.name, closedOn, dueOn, balance: owedAtClose, paid, credited, left: round2(Math.max(0, owedAtClose - paid - credited)), owedNow, postedSince: posted, balanceFrom: bank ? 'bank' : before[before.length - 1] });
+  }
+
+  const openings = [];
+  for (const p of periods || []) {
+    if ((p.opening && p.opening.accounts) || p.start > today) continue;
+    const before = dstr(dnum(p.start) - 1), accts = {}, gaps = [];
+    for (const L of ledgerAccounts.filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card'))) {
+      const days = Object.keys(series[L.id] || {}).filter(d => d <= before).sort();
+      if (days.length) accts[L.id] = series[L.id][days[days.length - 1]]; else gaps.push(L.id);
+    }
+    if (gaps.length || !Object.keys(accts).length) { openings.push({ period: p.id, missing: gaps }); continue; }
+    const pend = transactions.filter(t => spendAccount(t.account_id) && !t.plaid_deleted && String(t.date).slice(0, 10) < p.start
+      && (t.pending || String(t.created_timestamp || '').slice(0, 10) >= p.start));
+    openings.push({
+      period: p.id, asOf: p.start, accounts: accts, pendingNet: round2(pend.reduce((a, t) => a + (+t.amount || 0), 0)),
+      pendingByAccount: pend.reduce((o, t) => { const id = M.byAccount[t.account_id].id; o[id] = round2((o[id] || 0) + (+t.amount || 0)); return o; }, {}),
+      pendingItems: pend.map(t => ({ id: t.transaction_id, amount: round2(+t.amount || 0), account: M.byAccount[t.account_id].id })),
+      source: `Bank balances at the end of ${before}${pend.length ? `, less ${pend.length} charge${pend.length === 1 ? '' : 's'} from before the period that weren’t in them yet` : ''}`,
+    });
+  }
+
+  const conn = ((connections || {}).connections || []).map(c => Object.assign({ institution: c.institution_name || 'Unknown', status: c.status || '', needsAttention: !!(c.login_required || c.disconnected || c.error_code) }, c.via ? { via: c.via } : {}));
+  const notes = [
+    input.source || 'Source: your banks.',
+    `Whole months: ${months.filter(m => m.complete).map(m => m.month).join(', ') || 'none yet'}. A month counts as whole when every bank's rows cover it with no gap over 7 days.`,
+    'Totals and daily amounts are net: refunds and repayments subtract, positive = spending. Transfers, card payments, payroll and interest are left out.',
+  ];
+  if (Object.keys(unmapped).length) notes.push(`Categories with no line of their own, counted as other: ${Object.entries(unmapped).map(([n, c]) => `${n} (${c})`).join(', ')}.`);
+  if (M.unknown.length) notes.push(`Accounts Pepper doesn't count: ${M.unknown.join(', ')}.`);
+  if (M.missing.length) notes.push(`Open accounts that no connection has: ${M.missing.join(', ')}.`);
+  if (M.ambiguous.length) notes.push(`Accounts that match more than one bank account: ${M.ambiguous.join(', ')}.`);
+  if (skipped.length) notes.push(`No balance date for ${skipped.join(', ')}, so its balance wasn't updated.`);
+  if (noHistory.length) notes.push(`No balance history yet for ${noHistory.join(', ')}, so net worth holds each at its latest balance.`);
+  for (const c of conn.filter(c => c.needsAttention)) notes.push(`The connection to ${c.institution} needs attention (${c.status || 'error'}); its data may be stale.`);
+  for (const t of input.pendingWithTransfers || []) {
+    if (!t.pending || !t.internal_transfer || t.plaid_deleted || !spendAccount(t.account_id)) continue;
+    const L = M.byAccount[t.account_id], p = pendingBy[L.id] = pendingBy[L.id] || { account: L.id, net: 0, count: 0, inBalance: false };
+    p.transit = (p.transit || 0) + (+t.amount || 0);
+  }
+  const held = accounts.flatMap(c => heldInCardBalance(c, pendingRows[c.account_id] || []));
+  const pending = Object.values(pendingBy).flatMap(p => {
+    const rows = held.filter(r => r.account === p.account), net = rows.reduce((a, r) => a + r.amount, 0);
+    return [Object.assign(p, { net: round2(p.net - net), count: p.count - rows.length }, p.transit ? { transit: round2(p.transit) } : {})]
+      .concat(rows.length ? [{ account: p.account, net: round2(net), count: rows.length, inBalance: true, ids: rows.map(r => r.id) }] : []);
+  });
+  const moves = (input.moves || []).filter(m => M.byAccount[m.account_id] && spendAccount(m.account_id) && m.date >= periodStart).map(m => ({ account: M.byAccount[m.account_id].id, date: m.date, amount: round2(m.amount) }));
+  if (pending.length) notes.push('Pending transactions are counted in the totals and marked as not in the balance, which shows posted ones only, except a card\'s charges its bank posted before the feed did: its limit less its balance and available credit is what the bank still has pending, and the pending charges that make up the rest to the cent are marked in the balance.');
+
+  return {
+    asOf: today,
+    months, balances, netWorth, deposits, taxPayments, interestByMonth, incomeByMonth, interestAccounts, statements, openings, droppedPending,
+    coverage: {
+      transactionsFrom: cacheFrom, transactionsThrough: cacheThrough, countsFrom: input.feedFrom || cacheFrom || null, pulledAt, pendingCount,
+      uncategorized: { since: uncFrom, count: uncCount, net: round2(uncNet) }, pending, connections: conn,
+      moves,
+    },
+    rewriteFrom, feedFrom: input.feedFrom || null,
+    daily: Object.values(daily).filter(d => d.count).map(d => Object.assign(d, { amount: round2(d.amount) })).sort((a, b) => (a.date + a.key < b.date + b.key ? -1 : 1)),
+    transactions: purchases.filter(p => p.id).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : a.id < b.id ? -1 : 1)),
+    notes,
+    limits: Object.fromEntries(accounts.filter(c => M.byAccount[c.account_id] && c.account_type === 'credit' && +c.limit > 0).map(c => [M.byAccount[c.account_id].id, +c.limit])),
+    holdings: input.holdings ? holdingsFrom({ today, pulledAt: input.pulledAt, holdings: input.holdings, accounts, connections, ledgerAccounts: input.ledgerAccounts }) : null,
+    _accounts: { unknown: M.unknown, missing: M.missing, ambiguous: M.ambiguous },
+  };
+}
+
+function holdingsFrom(input) {
+  const M = matchAccounts(input.accounts, input.ledgerAccounts);
+  const out = { asOf: input.today, pulledAt: input.pulledAt || null, holdings: [], prices: {}, qty: {}, noHistory: [] }, priceDays = {};
+  const bankOf = {}, synced = {};
+  for (const c of input.accounts || []) bankOf[c.account_id] = c.institution_id || c.institution_name;
+  for (const n of (input.connections || {}).connections || []) if (n.last_investments_update && !isNaN(Date.parse(n.last_investments_update))) synced[n.institution_id || n.institution_name] = n.last_investments_update;
+  for (const h of input.holdings || []) {
+    const L = M.byAccount[h.account_id];
+    if (!L || L.active === false || !h.ticker_symbol || !['brokerage', 'roth', 'k401', 'ira'].includes(L.bucket)) continue;
+    const at = synced[bankOf[h.account_id]];
+    if (at && (!out.syncedAt || Date.parse(at) < Date.parse(out.syncedAt))) out.syncedAt = at;
+    const ticker = String(h.ticker_symbol).toUpperCase(), key = `${L.id}/${ticker}`, cash = !!h.is_cash_equivalent || INV.CORE.test(ticker) || /money market/i.test(h.name || '');
+    const qty = +h.quantity || 0, price = +h.institution_price || 0;
+    out.holdings.push(Object.assign({ account: L.id, ticker, name: h.name || ticker, type: h.type || '', cash, qty, price, value: round2(+h.institution_value || qty * price) }, typeof h.cost_basis === 'number' ? { cost: round2(h.cost_basis) } : {}));
+    const snaps = {};
+    for (const m of h.history || []) for (const [ts, v] of Object.entries(m.snapshots || {})) if (v && v.quantity != null) snaps[dstr(Math.floor((+ts - 12 * 3600e3) / DAY))] = v;
+    if (!Object.keys(snaps).length) out.noHistory.push(key);
+    snaps[input.today] = { quantity: qty, price };
+    const pts = [];
+    for (const d of Object.keys(snaps).sort()) {
+      const q = +snaps[d].quantity;
+      if (!pts.length || Math.abs(pts[pts.length - 1][1] - q) > 1e-9) pts.push([d, q]);
+      if (!cash && snaps[d].price != null) (priceDays[ticker] = priceDays[ticker] || {})[d] = +snaps[d].price;
+    }
+    out.qty[key] = pts;
+  }
+  for (const [t, by] of Object.entries(priceDays)) { const P = INV.dense(by, input.today); if (P) out.prices[t] = P; }
+  out.holdings.sort((a, b) => (a.account + a.ticker < b.account + b.ticker ? -1 : 1));
+  return out.holdings.length ? out : null;
+}
+
+function purchasesFrom(input) {
+  const M = matchAccounts(input.accounts, input.ledgerAccounts), from = dstr(dnum(input.today) - 120);
+  const spend = id => { const L = M.byAccount[id]; return L && (L.bucket === 'cash' || L.bucket === 'card'); };
+  return input.transactions.filter(t => spend(t.account_id) && !t.plaid_deleted && +t.amount > 0 && String(t.date).slice(0, 10) >= from)
+    .map(t => { const k = keyFor(t, input.catMap); return { id: t.transaction_id, date: String(t.date).slice(0, 10), amount: round2(+t.amount), name: t.name || t.normalized_merchant || '', key: k ? k.key : null, pending: !!t.pending }; });
+}
+
+function summaryInput(o, g, read) {
+  const claims = claimsOf(((read('plans/events.json') || {}).plan || {}).events || []);
+  const taken = assignClaims(g.transactions, claims);
+  return {
+    today: o.today, pulledAt: new Date().toISOString(), cacheInfo: g.cacheInfo, connections: g.connections, accounts: g.accounts, history: g.history, transactions: g.transactions, interestTransactions: g.interestTransactions, pendingWithTransfers: g.pendingWithTransfers, holdings: g.holdingsRaw,
+    catMap: Object.assign(read('budgets/category-map.json'), { claims, claimed: taken, txnOverrides: (read('budgets/txn-overrides.json') || {}).overrides || {} }),
+    ledgerAccounts: read('profile/accounts.json').accounts,
+    periods: ((read('budgets/periods.json') || {}).plan || {}).periods || [],
+    lastDeposits: (read('budgets/local/deposits.json') || {}).deposits || [],
+  };
+}
+
+module.exports = { depositsFrom, matchAccounts, keyFor, interestAccount, summarize, holdingsFrom, purchasesFrom, summaryInput, round2, dnum, dstr, localDay };

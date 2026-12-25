@@ -1,0 +1,96 @@
+.tax-start { max-width: 760px; }
+.tax-start .sub + .sub, .tax-start .su-acts { margin-top: 12px; }
+.tax-hero-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 32px; }
+.tax-hero-a { flex: 1 1 320px; min-width: 0; }
+.tax-hero-a .figx { margin-top: 6px; }
+.tax-line { display: flex; align-items: center; gap: 8px; min-width: 0; margin-top: 10px; }
+.tax-hero-b { flex: 0 1 330px; min-width: 0; padding-left: 28px; border-left: 1px solid var(--card-edge); }
+.tax-hero-b .name { margin-top: 4px; }
+.tax-hero-b .name a { color: var(--ink-hi); }
+.tax-hero-b .name a:hover { color: var(--acc-ink); }
+.tax-hero-b .sub { margin-top: 2px; }
+.tax-hero-b .btn { margin-top: 14px; }
+.tax-split { margin-top: 24px; }
+.tax-bar { display: flex; gap: 3px; height: 10px; }
+.tax-bar span { border-radius: 0; min-width: 0; }
+.tax-bar span:first-child { border-radius: 5px 0 0 5px; }
+.tax-bar span:last-child { border-radius: 0 5px 5px 0; }
+.tax-bar span:only-child { border-radius: 5px; }
+.tax-lgd { display: flex; flex-wrap: wrap; gap: 6px 20px; margin-top: 10px; }
+.tax-lgd > span { display: inline-flex; align-items: center; gap: 6px; }
+.tax-future .tax-lgd { margin: -4px 0 16px; }
+
+.tax-rets { grid-template-columns: repeat(var(--rets, 3), minmax(0, 1fr)); }
+.tax-ret { display: flex; flex-direction: column; }
+.tax-ret .ch .name, .tax-ret .ch .sub { display: block; }
+.tax-ret .figl { margin: 0 0 8px; }
+.tax-ret .figl.good { color: var(--good); }
+.tax-ret .figl.bad { color: var(--bad-ink); }
+.tax-ret .row { min-height: 48px; }
+.tax-ret .figl + .row { border-top: 0; }
+.n4 { font-weight: 400; }
+.tax-math { margin-top: auto; padding-top: 12px; border-top: 1px solid var(--card-edge); }
+.tax-math summary, .tax-more summary { list-style: none; padding: 0 6px; margin-left: -6px; color: var(--acc-ink); width: max-content; }
+.tax-math summary::-webkit-details-marker, .tax-more summary::-webkit-details-marker { display: none; }
+.tax-kv { margin-top: 8px; }
+.tax-kv .kv { min-height: 34px; }
+.tax-kv .kv .k { width: auto; flex: 1; }
+.tax-kv .kv .v { flex: none; color: var(--ink); }
+.tax-kv .tax-tot .k, .tax-kv .tax-tot .v { color: var(--ink-hi); font-weight: 600; }
+
+.tax-low { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }
+.ins { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: 28px; }
+.ins .row { min-height: 52px; border-top: 1px solid var(--card-edge); }
+.ins .row.first { border-top: 0; }
+.ins .row .name, .ins .row .sub { display: block; }
+.ins button.row:hover { background: transparent; }
+.ins button.row:hover .name { color: var(--acc-ink); }
+.tax-ok { width: 24px; height: 24px; border-radius: 12px; flex: none; display: flex; align-items: center; justify-content: center; --h: var(--ink-2); background: color-mix(in srgb, var(--h) 16%, transparent); color: var(--h); }
+.tax-ok.good { --h: var(--good); }
+.tax-ok.warn { --h: var(--warn); }
+.tax-ok.info { --h: var(--info); }
+
+.yr { display: grid; grid-template-columns: 44px minmax(0, 1fr) 76px; grid-template-rows: repeat(var(--n, 2), auto); column-gap: 12px; row-gap: 8px; align-items: center; }
+.yr + .yr, .tax-more .yr { margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--card-edge); }
+.yr-y { grid-row: 1 / span var(--n, 2); font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink-hi); }
+.yr .hbar { height: 10px; border-radius: 5px; min-width: 4px; }
+.yr .amt.dim { color: var(--ink-3); }
+.tax-more { margin-top: 12px; }
+.tax-future { display: flex; flex-direction: column; }
+.tax-future > :nth-last-child(2) { margin-bottom: auto; }
+.tax-future .row { margin-top: 16px; border-top: 1px solid var(--card-edge); }
+
+.tax-file { display: flex; flex-wrap: wrap; align-items: center; gap: 20px; }
+.tax-file .grow { flex: 1 1 300px; }
+.tax-slide { --v: 0; position: relative; width: 340px; max-width: 100%; height: 52px; border-radius: 26px; background: var(--raised); box-shadow: inset 0 1px 2px rgba(0,0,0,.6), inset 0 0 0 1px var(--field-edge); flex: none; }
+.tax-slide:focus-within { outline: 2px solid var(--acc); outline-offset: 2px; }
+.tax-slide input { position: absolute; inset: 0; width: 100%; height: 100%; margin: 0; -webkit-appearance: none; appearance: none; background: transparent; cursor: grab; z-index: 2; outline: 0; }
+.tax-slide input::-webkit-slider-thumb { -webkit-appearance: none; width: 52px; height: 52px; border-radius: 26px; background: transparent; cursor: grab; }
+.tax-slide input::-moz-range-thumb { width: 52px; height: 52px; border: 0; border-radius: 26px; background: transparent; cursor: grab; }
+.tax-slide-l { position: absolute; inset: 0; display: flex; align-items: center; justify-content: center; padding-left: 44px; font-size: 14px; line-height: 20px; font-weight: 500; color: var(--ink-nav); opacity: calc(1 - var(--v) / 70); pointer-events: none; }
+.tax-slide-l b { color: var(--ink-hi); font-weight: 600; margin-right: 4px; }
+.tax-knob { position: absolute; top: 4px; left: calc(4px + (100% - 52px) * var(--v) / 100); width: 44px; height: 44px; border-radius: 22px; display: flex; align-items: center; justify-content: center; color: var(--chrome); pointer-events: none; z-index: 1; }
+
+.tax-eds { display: flex; flex-direction: column; gap: 14px; }
+.tax-ed { display: flex; flex-direction: column; gap: 10px; padding-top: 14px; border-top: 1px solid rgba(255,255,255,.08); }
+.tax-ed:first-child { padding-top: 0; border-top: 0; }
+.tax-ed h3 { margin: 0; }
+.tax-f { display: flex; flex-direction: column; gap: 6px; }
+.tax-f .field { color-scheme: dark; }
+.tax-st { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.tax-st .name { flex: 1; min-width: 0; }
+.tax-follow { display: flex; flex-direction: column; align-items: flex-start; gap: 8px; }
+.tax-ed .seg { align-self: flex-start; }
+
+@media (max-width: 1100px) {
+  .tax-low { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 900px) {
+  .tax-rets { grid-template-columns: minmax(0, 1fr); }
+  .tax-hero-top { gap: 20px; }
+  .tax-hero-b { flex: 1 1 100%; padding-left: 0; padding-top: 16px; border-left: 0; border-top: 1px solid var(--card-edge); }
+  .ins { grid-template-columns: minmax(0, 1fr); }
+  .ins .row.first + .row.first { border-top: 1px solid var(--card-edge); }
+  .tax-slide { width: 100%; }
+  .tax-line { flex-wrap: wrap; }
+}

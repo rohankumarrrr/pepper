@@ -1,0 +1,15 @@
+{
+  "name": "Pepper",
+  "short_name": "Pepper",
+  "description": "Your personal CFO: budget, plans, cash flow, net worth and taxes, kept current from your banks.",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "background_color": "#0A080D",
+  "theme_color": "#0A080D",
+  "icons": [
+    { "src": "/app/icon-192.png?v=3", "sizes": "192x192", "type": "image/png" },
+    { "src": "/app/icon-512.png?v=3", "sizes": "512x512", "type": "image/png" },
+    { "src": "/app/favicon.svg?v=3", "sizes": "any", "type": "image/svg+xml" }
+  ]
+}

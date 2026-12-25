@@ -1,0 +1,24 @@
+{
+  "name": "pepper",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Your own CFO: budgets, plans, cash flow, net worth, investments, job offers and taxes, kept current from your banks. Runs on your own Cloudflare account.",
+  "license": "MIT",
+  "homepage": "https://github.com/rohankumarrrr/pepper",
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "start": "node worker/dev.mjs",
+    "build": "node worker/build.mjs",
+    "test": "node --test tests/*.test.js",
+    "demo": "node demo/build.mjs",
+    "demo:open": "node demo/serve.mjs",
+    "deploy": "node worker/deploy.mjs",
+    "secret": "node worker/secret.mjs"
+  },
+  "devDependencies": {
+    "esbuild": "0.28.2",
+    "wrangler": "4.177.0"
+  }
+}

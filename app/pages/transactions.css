@@ -1,0 +1,72 @@
+.tx-bar { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.tx-filters { display: contents; }
+.tx-bar .dv, .ti .dv { display: flex; transform: rotate(90deg); }
+.tx-bar .dd, .ti .dd { position: absolute; left: 12px; pointer-events: none; display: flex; color: var(--ink-2); }
+.tx-range select { padding-left: 34px; }
+.tx-bar .count { margin-left: 6px; min-width: 18px; height: 18px; padding: 0 5px; font-size: 10px; line-height: 18px; vertical-align: 1px; }
+.tx-fbtn { display: none; border-radius: 18px; }
+
+.tx-list { min-width: 0; }
+.tx-lead { margin: 0 0 12px; padding: 0 12px; font-size: 13px; line-height: 18px; white-space: normal; }
+.tx-found { display: flex; align-items: baseline; gap: 12px; margin: 0 0 12px; padding: 0 12px; }
+.tx-found .sub { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tx-found .amt { font-weight: 600; font-variant-numeric: tabular-nums; }
+.tx-none { padding: 16px 12px; font-size: 13px; line-height: 18px; color: var(--ink-3); }
+.tx-more { display: flex; justify-content: center; margin-top: 16px; }
+.tx { position: relative; display: grid; grid-template-columns: 32px minmax(0, 1fr) 156px 112px 88px minmax(28px, auto); align-items: center; column-gap: 12px; min-height: 56px; padding: 0 12px; border-bottom: 1px solid var(--row-line); border-radius: 12px; transition: background var(--t-fast) var(--ease); }
+.tx:hover { background: var(--card); }
+.tx.on { background: var(--sel); box-shadow: inset 0 0 0 1px rgba(138, 108, 255, .5); border-bottom-color: transparent; }
+.tx-m { min-width: 0; }
+.tx-n { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.tx .name { color: var(--ink-hi); min-width: 0; }
+.tx .name::after { content: ""; position: absolute; inset: 0; border-radius: inherit; }
+.tx .name:focus-visible { outline: 0; }
+.tx:has(.name:focus-visible) { outline: 2px solid var(--acc); outline-offset: -2px; }
+.tx-s { display: none; }
+.tx-c { min-width: 0; display: flex; }
+.tx .acct { font-size: 13px; line-height: 18px; color: var(--ink-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.tx .amt.pend { color: var(--ink-2); }
+.tx-k { display: flex; justify-content: flex-end; position: relative; z-index: 1; }
+
+.ti { display: flex; flex-direction: column; gap: 14px; }
+.ti-nav { display: flex; align-items: center; gap: 4px; margin-top: -6px; }
+.ti-prev svg { transform: rotate(180deg); }
+.ti-h { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.ti-h .circ { width: 40px; height: 40px; }
+.ti-h .name { font-size: 20px; line-height: 26px; font-weight: 600; }
+.ti-amt { margin-top: -2px; }
+.ti .kv { min-height: 36px; }
+.ti .kv .k { width: 72px; }
+.ti .kv .v { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.ti-kv { border-bottom: 1px solid rgba(255, 255, 255, .08); }
+.ti-f { display: flex; flex-direction: column; gap: 6px; }
+.ti-f select { padding-left: 30px; }
+.ti-why { display: flex; align-items: center; gap: 6px; white-space: normal; }
+.ti-why .badge { height: 18px; padding: 0 6px; }
+.ti-file { width: 100%; margin-top: 4px; }
+.ti-more { align-self: center; }
+
+@media (max-width: 1100px) {
+  .tx { grid-template-columns: 32px minmax(0, 1fr) 140px 88px minmax(28px, auto); }
+  .tx .acct { display: none; }
+}
+@media (max-width: 900px) {
+  .tx-refresh { display: none; }
+  .tx-fbtn { display: inline-flex; }
+  .tx-bar .srch { flex: 1 1 100%; height: 40px; }
+  .tx-bar .seg { display: flex; flex: 1 1 100%; }
+  .tx-bar .seg button { flex: 1; height: 34px; font-size: 14px; line-height: 34px; }
+  .tx-filters { display: none; }
+  .tx-filters.open { display: flex; flex-wrap: wrap; gap: 8px; flex: 1 1 100%; }
+  .tx-filters.open .drop { flex: 1 1 140px; }
+  .tx-filters.open .drop select { width: 100%; }
+  .tx-lead, .tx-found { padding: 0; }
+  .tx-list .day { margin: 0 calc(-1 * var(--gutter)); padding: 0 var(--gutter); }
+  .tx { grid-template-columns: 32px minmax(0, 1fr) auto auto; margin: 0 -8px; padding: 0 8px; min-height: 60px; border-radius: 0; }
+  .tx.on { border-radius: 12px; }
+  .tx-c, .tx .acct, .tx-n .badge { display: none; }
+  .tx-s { display: flex; align-items: center; gap: 6px; min-width: 0; margin-top: 2px; }
+  .tx-s .pdot { width: 6px; height: 6px; }
+  .tx-k:empty { display: none; }
+  .tx .chk { width: 32px; height: 32px; border-radius: 16px; }
+}

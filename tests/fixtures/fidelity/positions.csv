@@ -1,0 +1,10 @@
+Account number,Account name,Symbol,Description,Quantity,Last price,Last price change,Current value,Today's gain/loss dollar,Today's gain/loss percent,Total gain/loss dollar,Total gain/loss percent,Percent of account,Cost basis total,Average cost basis,Type
+X00000001,Individual,SPAXX**,HELD IN MONEY MARKET,,,,$5.00,,,,,0.6%,,,Cash,
+X00000001,Individual,AAA,AAA ETF UNITS,3,$110.00,+$1.00,$330.00,+$3.00,+0.9%,+$55.00,+20.00%,39.6%,$275.00,$91.67,Cash,
+X00000001,Individual,FUND,AN INDEX FUND,10.02,$50.00,+$0.10,$501.00,+$1.00,+0.2%,+$99.95,+24.92%,60.1%,$401.05,$40.02,Cash,
+800000002,ROTH IRA,SPAXX**,HELD IN MONEY MARKET,,,,$105.00,,,,,48.8%,,,Cash,
+800000002,ROTH IRA,AAA,AAA ETF UNITS,1,$110.00,+$1.00,$110.00,+$1.00,+0.9%,$0.00,0.00%,51.2%,$110.00,$110.00,Cash,
+
+"The data and information in this spreadsheet is provided to you solely for your use."
+
+"Date downloaded Apr-29-2026 9:51 p.m ET"

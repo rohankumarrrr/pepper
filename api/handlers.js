@@ -1,0 +1,250 @@
+'use strict';
+const { spec, SERIES } = require('./keys.js');
+const Ex = require('../core/expenses.js');
+const SIM = require('../core/simulation.js');
+const CF = require('../core/cashflow.js');
+const INV = require('../core/investments.js');
+const SH = require('./shapes.js');
+const Starter = require('./starter.js');
+
+const out = (status, json, changed) => ({ status, json, changed: changed || [] });
+const text = (status, t) => ({ status, text: t, changed: [] });
+const listed = ps => `${ps.slice(0, 5).join('; ')}${ps.length > 5 ? `; and ${ps.length - 5} more` : ''}.`;
+const SAVE_SHAPES = { 'plans/events': SH.EVENTS_PLAN_SHAPE };
+async function newProblems(store, s, plan) {
+  const shape = s.expense ? SH.EXPENSE_SHAPE : SAVE_SHAPES[s.key];
+  if (!shape) return [];
+  const cur = await store.getDoc(s.key);
+  let before;
+  try { before = cur ? JSON.parse(cur.text).plan : undefined; } catch (e) { before = undefined; }
+  return SH.problemsAdded(shape, before, plan);
+}
+
+async function data(store, req) {
+  const s = spec(req.key);
+  if (!s || (s.decision && !(await store.decisionExists(s.decision)))) return text(404, 'Unknown data');
+  if (req.method === 'GET') {
+    if (s.kind === 'years') return out(200, await store.taxYears());
+    if (s.kind === 'list') return out(200, await expenseList(store));
+    if (s.kind === 'series') return out(200, await store.series(s.series));
+    const d = await store.getDoc(s.key);
+    if (s.kind === 'text') return { status: 200, text: d ? d.text : '', type: 'text/markdown; charset=utf-8', changed: [] };
+    return d ? { status: 200, raw: d.text, changed: [] } : out(200, {});
+  }
+  if (req.method === 'DELETE' && s.expense) return removeExpense(store, s, req.ifMatch);
+  if (req.method !== 'PUT' || !s.write) return text(405, 'Method not allowed');
+  if (s.kind === 'text') { await store.putDoc(s.key, String(req.body || ''), {}); return out(200, { ok: true }, [s.key]); }
+  let incoming;
+  try { incoming = JSON.parse(req.body); } catch (e) { return text(400, 'Bad JSON'); }
+  if (!incoming || typeof incoming !== 'object') return text(400, 'Expected an object');
+  if (s.guard) {
+    if (typeof incoming.plan !== 'object' || incoming.plan === null) return text(400, 'Missing plan');
+    incoming = { savedAt: typeof incoming.savedAt === 'string' ? incoming.savedAt : new Date().toISOString(), plan: incoming.plan };
+    const bad = await newProblems(store, s, incoming.plan);
+    if (bad.length) return text(400, `${s.key} wasn't saved: ${listed(bad)}`);
+  }
+  const r = await store.putDoc(s.key, JSON.stringify(incoming, null, 2) + '\n', { guard: s.guard, ifMatch: req.ifMatch || null });
+  if (r.conflict !== undefined) return out(409, { error: 'conflict', savedAt: r.conflict });
+  if (s.expense) return out(200, { ok: true, savedAt: incoming.savedAt || null }, [s.key, 'expenses'].concat(await syncExpenseEvent(store, s.expense, incoming.plan)));
+  return out(200, { ok: true, savedAt: incoming.savedAt || null }, s.year ? [s.key, 'taxes/years'] : [s.key]);
+}
+
+const HUB_DOCS = ['decisions', 'profile/me', 'profile/accounts', 'budgets/category-map', 'budgets/periods', 'imports/banks', 'budgets/bills', 'plans/events', 'profile/assumptions',
+  'budgets/deposits', 'budgets/history', 'imports/holdings', 'profile/lots', 'profile/fidelity', 'imports/connections', 'profile/rewards', 'imports/rewards', 'imports/logos', 'profile/alerts', 'imports/review', 'budgets/txn-overrides'];
+async function hub(store) {
+  const [docs, taxYears, expenses, rows, ...more] = await Promise.all([store.getDocs(HUB_DOCS), store.taxYears(), expenseList(store), Promise.all(Object.values(SERIES).map(n => store.series(n))),
+    store.getDocs(null, 'decision/'), store.getDocs(null, 'plan/'), store.getDocs(null, 'taxes/')]);
+  if (!docs.decisions && (await Starter.start(store)).length) return hub(store);
+  Object.assign(docs, ...more);
+  let ids = [];
+  try { ids = JSON.parse(docs.decisions || '[]').map(d => d.id); } catch (e) {  }
+  const keys = HUB_DOCS.concat(ids.flatMap(id => [`decision/${id}`, `plan/${id}`]), taxYears.map(y => `taxes/${y}/inputs`));
+  const raw = `{"docs":{${keys.map(k => `${JSON.stringify(k)}:${docs[k] || '{}'}`).join(',')}},"series":${JSON.stringify(Object.fromEntries(Object.keys(SERIES).map((k, i) => [k, rows[i]])))},"taxYears":${JSON.stringify(taxYears)},"expenses":${JSON.stringify(expenses)}}`;
+  return { status: 200, raw, changed: [] };
+}
+
+async function expenseList(store) {
+  const list = [], docs = await store.getDocs(null, 'expenses/');
+  for (const k of Object.keys(docs).sort()) {
+    if (!/^expenses\/[a-z0-9-]+$/.test(k)) continue;
+    let x; try { x = JSON.parse(docs[k]).plan; } catch (e) { continue; }
+    if (!x) continue;
+    const S = Ex.summary(x);
+    const next = S.items.filter(it => it.bookBy && it.stage !== 'bought' && it.stage !== 'have').map(it => ({ item: it.id, name: it.name, bookBy: it.bookBy, stage: it.column }));
+    const happens = S.items.filter(it => it.happens).map(it => ({ item: it.id, name: it.name, happens: it.happens, amount: it.amount, stage: it.stage }));
+    const covers = Ex.coversOf(x), flights = Ex.flightsOf(x);
+    const txs = [...new Set(S.items.filter(it => it.stage === 'bought' && it.paid.tx).map(it => it.paid.tx))];
+    list.push(Object.assign({ id: k.slice('expenses/'.length), name: x.name, kind: x.kind, icon: x.icon || null, start: x.start || null, end: x.end || null, when: Ex.whenOf(x), archived: !!x.archived,
+      expected: S.expected, firm: S.firm, bought: S.bought, remaining: S.remaining, cap: S.cap, over: S.over, match: x.match || [], matchFrom: x.matchFrom || x.start || null, next,
+      parts: S.items.map(it => ({ id: it.id, name: it.name, column: it.column, amount: it.amount })) }, happens.length ? { happens } : {}, S.fund ? { fund: S.fund } : {},
+      covers.length ? { covers } : {}, flights.length ? { flights } : {}, txs.length ? { txs } : {}));
+  }
+  return list.sort((a, b) => ((a.when || '9') < (b.when || '9') ? -1 : 1));
+}
+async function syncExpenseEvent(store, id, x) {
+  for (let attempt = 0; attempt < 3; attempt++) {
+    const cur = await store.getDoc('plans/events');
+    const doc = cur ? JSON.parse(cur.text) : { plan: { events: [] } };
+    const events = ((doc.plan = doc.plan || {}).events = doc.plan.events || []);
+    const at = events.findIndex(e => e.expense === id || (!e.expense && e.id === (x.event || id)));
+    const next = Ex.toEvent(Object.assign({ id }, x), at >= 0 ? events[at] : null);
+    if (!next.date) {
+      if (at < 0 || events[at].expense !== id) return [];
+      events.splice(at, 1);
+    } else {
+      if (at >= 0 && JSON.stringify(events[at]) === JSON.stringify(next)) return [];
+      if (at >= 0) events[at] = next; else events.push(next);
+    }
+    doc.savedAt = new Date().toISOString();
+    const r = await store.putDoc('plans/events', JSON.stringify(doc, null, 2) + '\n', { guard: true, ifMatch: cur ? cur.savedAt : null });
+    if (r.conflict === undefined) return ['plans/events'];
+  }
+  return [];
+}
+async function removeExpense(store, s, ifMatch) {
+  const cur = await store.getDoc(s.key);
+  if (!cur) return text(404, 'Unknown data');
+  if (ifMatch && cur.savedAt && cur.savedAt !== ifMatch) return out(409, { error: 'conflict', savedAt: cur.savedAt });
+  if (((JSON.parse(cur.text).plan || {}).items || []).some(it => it.paid)) return text(409, 'Part of it is bought: archive it instead, so that money stays in the plan');
+  const changed = [s.key, 'expenses'];
+  for (let attempt = 0; ; attempt++) {
+    const ev = await store.getDoc('plans/events'), doc = ev ? JSON.parse(ev.text) : { plan: { events: [] } };
+    const events = (doc.plan && doc.plan.events) || [], left = events.filter(e => e.expense !== s.expense);
+    if (left.length === events.length) break;
+    doc.plan.events = left;
+    doc.savedAt = new Date().toISOString();
+    const r = await store.putDoc('plans/events', JSON.stringify(doc, null, 2) + '\n', { guard: true, ifMatch: ev.savedAt });
+    if (r.conflict === undefined) { changed.push('plans/events'); break; }
+    if (attempt === 2) return out(409, { error: 'conflict', savedAt: r.conflict });
+  }
+  await store.deleteDoc(s.key);
+  return out(200, { ok: true }, changed);
+}
+
+async function simulations(store, req) {
+  if (!(req.method === 'POST' && !req.id) && !(req.method === 'PUT' && req.id)) return text(405, 'Method not allowed');
+  let o;
+  try { o = JSON.parse(req.body); } catch (e) { return text(400, 'Bad JSON'); }
+  const regDoc = await store.getDoc('decisions'), reg = regDoc ? JSON.parse(regDoc.text) : [];
+  const today = req.today || (/^\d{4}-\d{2}-\d{2}$/.test(o.today || '') ? o.today : new Date().toISOString().slice(0, 10)), now = new Date().toISOString();
+  const flow = doc => doc && doc.type === 'cashflow';
+  const check = doc => (flow(doc) ? CF.check(doc) : SIM.check(doc));
+  const entryFor = (doc, prev) => Object.assign({}, prev || { status: 'deciding', opened: today }, flow(doc) ? { type: 'cashflow' } : {}, {
+    title: doc.title, kind: doc.kind || (prev && prev.kind) || (flow(doc) ? 'Cash flow' : 'Job offer'), summary: doc.summary || '',
+    options: Object.entries(flow(doc) ? doc.plan.paths : doc.plan.options).map(([key, O]) => Object.assign({}, ((prev && prev.options) || []).find(x => x.key === key) || {}, { key, name: O.name })),
+  });
+  const setBase = (entry, base) => {
+    if (base === undefined) return;
+    if (base) { if (entry.base !== base) delete entry.baseNote; entry.base = base; for (const d of reg) if (d !== entry && d.id !== entry.id) { delete d.base; delete d.baseNote; } }
+    else { delete entry.base; delete entry.baseNote; }
+  };
+  const saveReg = () => store.putDoc('decisions', JSON.stringify(reg, null, 2) + '\n', {});
+  if (req.method === 'POST') {
+    const doc = o.doc, errs = doc && doc.plan ? check(doc) : ['Missing the simulation.'];
+    if (errs.length) return out(400, { error: 'invalid', errors: errs });
+    const id = SIM.decisionId(doc.title, today, reg.map(d => d.id).concat(await store.takenIds()));
+    doc.savedAt = now;
+    await store.putDoc(`decision/${id}`, JSON.stringify(doc, null, 2) + '\n', {});
+    await store.putDoc(`plan/${id}`, JSON.stringify({ savedAt: now, plan: {} }, null, 2) + '\n', {});
+    const entry = Object.assign({ id }, entryFor(doc));
+    setBase(entry, o.base);
+    reg.push(entry);
+    await saveReg();
+    return out(200, { ok: true, id, savedAt: doc.savedAt }, ['decisions', `decision/${id}`, `plan/${id}`]);
+  }
+  const id = req.id, k = reg.findIndex(d => d.id === id);
+  if (!(await store.decisionExists(id)) || k < 0) return text(404, 'Unknown simulation');
+  const changed = ['decisions'];
+  const current = await store.getDoc(`decision/${id}`);
+  if (current && o.doc) {
+    const cur = JSON.parse(current.text);
+    if (o.savedAt && cur.savedAt && o.savedAt !== cur.savedAt) return out(409, { error: 'conflict', savedAt: cur.savedAt });
+    const errs = check(o.doc);
+    if (errs.length) return out(400, { error: 'invalid', errors: errs });
+    o.doc.savedAt = now;
+    await store.putDoc(`decision/${id}`, JSON.stringify(o.doc, null, 2) + '\n', {});
+    await store.putDoc(`plan/${id}`, JSON.stringify({ savedAt: now, plan: {} }, null, 2) + '\n', {});
+    reg[k] = Object.assign({ id }, entryFor(o.doc, reg[k]));
+    changed.push(`decision/${id}`, `plan/${id}`);
+  } else if (o.meta) {
+    reg[k] = Object.assign({}, reg[k], { title: o.meta.title || reg[k].title, summary: o.meta.summary != null ? o.meta.summary : reg[k].summary });
+    if ('decided' in o.meta) {
+      if (o.meta.decided && !(reg[k].options || []).some(x => x.key === o.meta.decided)) return text(400, 'Unknown option');
+      if (o.meta.decided) Object.assign(reg[k], { status: 'decided', decided: o.meta.decided, decidedOn: today });
+      else { reg[k].status = 'deciding'; delete reg[k].decided; delete reg[k].decidedOn; }
+    }
+  }
+  setBase(reg[k], o.base);
+  await saveReg();
+  return out(200, { ok: true, id, savedAt: o.doc ? o.doc.savedAt : null }, changed);
+}
+
+const PULL_DOCS = ['budgets/bills', 'budgets/deposits', 'imports/banks', 'imports/holdings', 'imports/review', 'imports/connections', 'imports/rewards', 'imports/logos'];
+const SERIES_KEY = { daily: 'budgets/daily', actuals: 'budgets/actuals', balances: 'profile/balances', netWorth: 'profile/net-worth', transactions: 'budgets/transactions' };
+const SERIES_ROW_KEY = { daily: { date: 'day', key: 'string' }, actuals: { month: 'month', cat: 'string' }, balances: { date: 'day', account: 'string' }, netWorth: { date: 'day' }, transactions: { id: 'string' } };
+const SERIES_ROW = {
+  daily: Object.assign({ amount: 'number' }, SERIES_ROW_KEY.daily),
+  actuals: Object.assign({ actual: 'number' }, SERIES_ROW_KEY.actuals),
+  balances: Object.assign({ bucket: 'text or null', balance: 'number' }, SERIES_ROW_KEY.balances),
+  netWorth: Object.assign({ net_worth: 'number', 'source?': 'string' }, SERIES_ROW_KEY.netWorth),
+  transactions: Object.assign({ date: 'day', key: 'string', amount: 'number', 'name?': 'string', 'account?': 'string' }, SERIES_ROW_KEY.transactions),
+};
+const PUSH_SHAPE = {
+  'series?': { '*': { 'replace?': 'boolean', 'upsert?': ['object'], 'delete?': ['object'] } }, 'docs?': { '*': 'object' }, 'openings?': { '*': { accounts: 'object' } },
+};
+function pushProblems(push) {
+  const out = SH.problems(PUSH_SHAPE, push);
+  if (out.length) return out;
+  for (const k of Object.keys(push)) if (!Object.hasOwn(PUSH_SHAPE, `${k}?`)) out.push(`${k} isn't part of a push`);
+  for (const [name, p] of Object.entries(push.series || {})) {
+    if (!Object.hasOwn(SERIES_ROW, name)) { out.push(`series.${name} isn't a series Pepper keeps`); continue; }
+    SH.problems([SERIES_ROW[name]], p.upsert || [], `series.${name}.upsert`, out);
+    SH.problems([SERIES_ROW_KEY[name]], p.delete || [], `series.${name}.delete`, out);
+  }
+  for (const key of Object.keys(push.docs || {})) if (!PULL_DOCS.includes(key)) out.push(`docs.${key} isn't a document a pull writes`);
+  return out;
+}
+
+const pushRefusal = push => { const bad = pushProblems(push); return bad.length ? `Pepper didn't take the push: ${listed(bad)}` : null; };
+
+async function importPush(store, push) {
+  const refused = pushRefusal(push);
+  if (refused) return text(400, refused);
+  const changed = [], counts = {};
+  for (const [name, p] of Object.entries(push.series || {})) {
+    if (p.replace) await store.clearSeries(name);
+    const del = p.delete && p.delete.length ? await store.deleteSeries(name, p.delete) : 0;
+    const up = p.upsert && p.upsert.length ? await store.upsertSeries(name, p.upsert) : 0;
+    counts[name] = { upsert: up, delete: del, replace: !!p.replace };
+    if (up || del || p.replace) changed.push(SERIES_KEY[name]);
+  }
+  for (const [key, body] of Object.entries(push.docs || {})) {
+    await store.putDoc(key, key === 'imports/holdings' ? INV.text(body) : JSON.stringify(body, null, 2) + '\n', {});
+    changed.push(key);
+  }
+  const openings = push.openings && typeof push.openings === 'object' ? push.openings : null;
+  if (openings && Object.keys(openings).length) {
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const cur = await store.getDoc('budgets/periods');
+      if (!cur) break;
+      const doc = JSON.parse(cur.text), periods = (doc.plan || {}).periods || [];
+      let n = 0;
+      for (const p of periods) {
+        const o = openings[p.id];
+        if (!o) continue;
+        if (p.opening && p.opening.accounts && !p.opening.auto) continue;
+        if (JSON.stringify(p.opening) === JSON.stringify(o)) continue;
+        p.opening = o; n++;
+      }
+      if (!n) break;
+      doc.savedAt = new Date().toISOString();
+      const r = await store.putDoc('budgets/periods', JSON.stringify(doc, null, 2) + '\n', { guard: true, ifMatch: cur.savedAt });
+      if (r.conflict === undefined) { changed.push('budgets/periods'); counts.openings = n; break; }
+    }
+  }
+  return out(200, { ok: true, counts }, [...new Set(changed)]);
+}
+
+const pullDone = (report, now) => ({ state: report.ok ? 'done' : 'error', checked_at: now, result: JSON.stringify(Object.assign({}, report, { at: now })) });
+
+module.exports = { data, hub, HUB_DOCS, simulations, importPush, pushRefusal, PULL_DOCS, spec, expenseList, pullDone };

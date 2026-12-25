@@ -1,0 +1,14 @@
+
+
+Run Date,Account,Account Number,Action,Symbol,Description,Type,Price ($),Quantity,Commission ($),Fees ($),Accrued Interest ($),Amount ($),Settlement Date
+03/20/2026,Individual,X00000001,REINVESTMENT AN INDEX FUND (FUND) (Cash),FUND,AN INDEX FUND,Cash,50,0.02,"","","","-1",""
+03/20/2026,Individual,X00000001,DIVIDEND RECEIVED AN INDEX FUND (FUND) (Cash),FUND,AN INDEX FUND,Cash,"",0,"","","",1,""
+03/10/2026,Individual,X00000001,YOU BOUGHT AAA ETF UNITS (AAA) (Cash),AAA,AAA ETF UNITS,Cash,100,1,"","","","-100",03/11/2026
+03/02/2026,Individual,X00000001,DIVIDEND RECEIVED AAA ETF UNITS (AAA) (Cash),AAA,AAA ETF UNITS,Cash,"",0,"","","",2,""
+02/16/2026,SOME 401(K) PLAN,99999,Contributions,,VANGUARD TARGET 2060,,,2,,,,200,
+01/15/2026,Individual,X00000001,YOU SOLD BBB TRUST (BBB) (Cash),BBB,BBB TRUST,Cash,20,"-5","","","",100,01/16/2026
+
+The data and information in this spreadsheet is provided to you solely for your use and is not for distribution.
+"for any security, digital asset or insurance product by Fidelity or any third party."
+
+Date downloaded 04/29/2026 08:41 pm

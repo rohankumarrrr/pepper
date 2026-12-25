@@ -1,0 +1,113 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const path = require('path');
+const Ev = require(path.join(__dirname, '..', 'core', 'events.js'));
+const B = require(path.join(__dirname, '..', 'core', 'budget.js'));
+const F = require(path.join(__dirname, '..', 'core', 'forecast.js'));
+
+const D = 'job';
+const events = [
+  { id: 'trip', label: 'Trip', date: '2026-12-05', amount: -850, applies: 'all', match: ['events/Travel'] },
+  { id: 'desk', label: 'Desk', date: '2027-02', amount: -500, applies: { [D]: ['a'] } },
+  { id: 'party', label: 'Party', date: '2027-02-10', amount: -200, applies: { [D]: ['b'] } },
+  { id: 'lease', label: 'Lease', date: '2027-01', amount: -900, months: 3, applies: 'all' },
+  { id: 'refund', label: 'Refund', date: '2027-02-20', amount: 300, applies: 'all' },
+];
+
+test('a decision sees its events in its own format, and edits go back to the shared list', () => {
+  const view = Ev.forDecision(events, D, ['a', 'b']);
+  assert.deepStrictEqual(view.map(e => [e.id, e.applies]), [['trip', 'both'], ['desk', 'a'], ['party', 'b'], ['lease', 'both'], ['refund', 'both']]);
+  view[1].amount = -650;
+  const back = Ev.fromDecision(events, view, D, ['a', 'b']);
+  assert.deepStrictEqual(back.find(e => e.id === 'desk'), Object.assign({}, events[1], { amount: -650 }));
+  assert.strictEqual(back.find(e => e.id === 'trip').applies, 'all');
+});
+
+test('a budget period reserves the events inside it on the plan’s path', () => {
+  const period = { start: '2027-01-01', end: '2027-02-28', eventNotes: { desk: { spentBefore: 100 } } };
+  const f = Ev.forPeriod(period, events, { [D]: 'a' });
+  assert.deepStrictEqual(f.reserves.map(r => [r.id, r.total, r.spentBefore]), [['desk', 500, 100], ['lease#1', 300, 0], ['lease#2', 300, 0]]);
+  assert.deepStrictEqual(f.incoming.map(x => [x.id, x.amount]), [['refund', 300]]);
+  assert.ok(!f.reserves.some(r => r.id === 'party'), 'option b’s party isn’t on path a');
+  assert.deepStrictEqual(B.basePath([{ id: D, base: 'a' }, { id: 'other' }]), { [D]: 'a' });
+});
+
+test('a spread event is paid month by month in the forecast', () => {
+  const R = F.run({ today: '2026-12-31', events: [events[3]], periods: [], balances: [{ date: '2026-12-31', account: 'checking', balance: 5000 }], accounts: [{ id: 'checking', bucket: 'cash' }] }, { until: '2027-04-01', assumptions: {} });
+  assert.deepStrictEqual(R.months.filter(m => m.events.length).map(m => [m.ym, m.events.map(e => [e.label, e.amount])]),
+    [['2027-01', [['Lease (1 of 3)', -300]]], ['2027-02', [['Lease (2 of 3)', -300]]], ['2027-03', [['Lease (3 of 3)', -300]]]]);
+});
+
+test('a payment can carry its own payback: the reserve in its period expects it, the others don’t', () => {
+  const cabin = { id: 'cabin', label: 'Cabin share', date: '2027-02-12', amount: -500, applies: 'all', match: ['rent'], payments: [
+    { date: '2027-02-03', amount: -0, paid: false, payback: { from: 'Sam', amount: 60, by: '2027-02-03' } },
+    { date: '2027-02-12', amount: -150, paid: false, payback: { from: 'Sam', amount: 450, by: '2027-02-12' } },
+    { date: '2027-03-10', amount: -140, paid: false }, { date: '2027-03-26', amount: -210, paid: false }] };
+  const feb = Ev.forPeriod({ start: '2027-02-01', end: '2027-02-19' }, [cabin]).reserves;
+  assert.deepStrictEqual(feb.map(r => [r.id, r.total, r.date, r.payback]), [['cabin', 150, '2027-02-12', { from: 'Sam', amount: 510, by: '2027-02-12' }]]);
+  assert.deepStrictEqual(feb[0].match, ['rent']);
+  const mar = Ev.forPeriod({ start: '2027-02-20', end: '2027-03-31' }, [cabin]).reserves;
+  assert.deepStrictEqual(mar.map(r => [r.id, r.total, r.payback]), [['cabin', 350, undefined]]);
+});
+
+test('the demo’s events: unique ids, valid dates, and every option-specific event names a real option', () => {
+  const { docs } = require('../api/demo.js').build('2026-12-10'), list = docs['plans/events'].plan.events, reg = docs.decisions, ids = new Set();
+  assert.ok(list.length > 3);
+  for (const e of list) {
+    assert.ok(!ids.has(e.id), `duplicate id ${e.id}`); ids.add(e.id);
+    assert.ok(/^\d{4}-\d{2}(-\d{2})?$/.test(e.date), `${e.id} date`);
+    if (e.applies !== 'all') for (const [dec, opts] of Object.entries(e.applies)) {
+      const d = reg.find(x => x.id === dec);
+      assert.ok(d, `${e.id}: unknown simulation ${dec}`);
+      for (const o of opts) assert.ok(d.options.some(x => x.key === o), `${e.id}: unknown option ${o}`);
+    }
+  }
+});
+
+test('a new $0 item stays in the list it was added to, and a round trip through a decision keeps budget fields', () => {
+  const list = [{ id: 'n1', label: 'New expense', date: '2026-11-20', amount: 0, kind: 'out', applies: 'all' },
+    { id: 'n2', label: 'Money you expect', date: '2026-11-01', amount: 0, kind: 'in', applies: 'all' }];
+  const f = Ev.forPeriod({ start: '2026-11-01', end: '2026-11-30' }, list, {});
+  assert.deepStrictEqual([f.reserves.map(r => r.id), f.incoming.map(r => r.id)], [['n1'], ['n2']]);
+  const back = Ev.fromDecision(events, Ev.forDecision(events, D, ['a', 'b']), D, ['a', 'b']);
+  assert.deepStrictEqual(back.find(e => e.id === 'trip'), events[0], 'match and the exact day survive');
+  assert.deepStrictEqual(back.find(e => e.id === 'lease').months, 3);
+});
+
+test('an event that depends on another decision follows that decision’s chosen option', () => {
+  const evs = [{ id: 'move', label: 'Move', date: '2027-02', amount: -1000, applies: { job: ['a'] } }, { id: 'stay', label: 'Stay', date: '2027-02', amount: -50, applies: { job: ['b'] } }];
+  const view = Ev.forDecision(evs, 'car', ['buy', 'lease'], { job: 'a' });
+  assert.deepStrictEqual(view.map(e => [e.id, e.applies]), [['move', 'both']], 'on job a either way; job b’s item never happens');
+  assert.deepStrictEqual(Ev.forDecision(evs, 'car', ['buy', 'lease']).map(e => e.id), ['move', 'stay'], 'without a path, both');
+});
+
+test('saving from a decision keeps another decision’s items tied to it, and writes each once', () => {
+  const evs = [{ id: 'move', label: 'Move', date: '2027-02', amount: -1000, applies: { job: ['a'] } }, { id: 'stay', label: 'Stay', date: '2027-02', amount: -50, applies: { job: ['b'] } },
+    { id: 'trip', label: 'Trip', date: '2027-03', amount: -400, applies: 'all' }];
+  const view = Ev.forDecision(evs, 'car', ['buy'], { job: 'a', car: 'buy' });
+  view.find(e => e.id === 'move').amount = -1200;
+  view.push({ id: 'n1', label: 'Laptop', date: '2027-04', amount: -1300, applies: 'all' });
+  const back = Ev.fromDecision(evs, view, 'car', ['buy']);
+  assert.deepStrictEqual(back.map(e => [e.id, JSON.stringify(e.applies), e.amount]).sort(), [['move', '{"job":["a"]}', -1200], ['n1', '"all"', -1300], ['stay', '{"job":["b"]}', -50], ['trip', '"all"', -400]]);
+});
+
+test('a reserve knows the last day its money can move: its `to`, or a month-dated event\'s month end', () => {
+  const list = [
+    { id: 'bike', label: 'Bike', date: '2027-06', amount: -1300, applies: 'all' },
+    { id: 'state', label: 'State tax', date: '2027-04', from: '2027-03-01', to: '2027-04-15', amount: -900, applies: 'all' },
+    { id: 'day', label: 'Dinner', date: '2027-06-10', amount: -60, applies: 'all' },
+    { id: 'monitor', label: 'Monitor', date: '2028-02', amount: -900, applies: 'all' },
+  ];
+  const june = Ev.forPeriod({ start: '2027-06-01', end: '2027-06-30' }, list, {}).reserves, apr = Ev.forPeriod({ start: '2027-04-01', end: '2027-04-30' }, list, {}).reserves;
+  assert.strictEqual(june.find(r => r.id === 'bike').until, '2027-06-30');
+  assert.ok(!('until' in june.find(r => r.id === 'day')), 'a dated one closes a week after its date, as before');
+  assert.deepStrictEqual([apr.find(r => r.id === 'state').until, apr.find(r => r.id === 'state').from], ['2027-04-15', '2027-03-01']);
+  assert.strictEqual(Ev.forPeriod({ start: '2028-02-01', end: '2028-02-29' }, list, {}).reserves.find(r => r.id === 'monitor').until, '2028-02-29', 'a leap year’s February');
+});
+
+test('an event that claims its purchase counts it: its reserve watches the key the importer files it under', () => {
+  const e = { id: 'bk', label: 'Harvest Tour, Main Hall (Denver)', date: '2026-11-03', amount: -120, applies: 'all', claim: { category: 'Gifts', name: 'sam' } };
+  const r = Ev.forPeriod({ start: '2026-11-01', end: '2026-11-30' }, [e, { id: 'p', label: 'Plain', date: '2026-11-04', amount: -5, applies: 'all', match: ['events/Reunion'] }], {}).reserves;
+  assert.deepStrictEqual(r.find(x => x.id === 'bk').match, ['events/Harvest Tour Main Hall (Denver)']);
+  assert.deepStrictEqual(r.find(x => x.id === 'p').match, ['events/Reunion'], 'without a claim, as before');
+});

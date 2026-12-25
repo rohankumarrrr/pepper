@@ -1,0 +1,29 @@
+.set-grid .ch + .kv, .set-grid .ch + .row { border-top: 0; }
+.set-fact { color: var(--ink-hi); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.set-note { max-width: none; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--card-edge); }
+.set-val { flex: none; text-align: right; }
+.set-val .sub { margin-top: 2px; }
+.set-fold { border-top: 1px solid var(--card-edge); padding-top: 12px; }
+.set-fold summary { cursor: pointer; font-size: 13px; line-height: 20px; font-weight: 500; color: var(--acc-ink); list-style: none; display: flex; align-items: center; gap: 6px; }
+.set-fold summary::-webkit-details-marker { display: none; }
+.set-fold summary:hover { color: var(--ink-hi); }
+.set-fold ul { margin: 8px 0 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+
+.help-scrim { position: fixed; inset: 0; z-index: 80; background: rgba(5,4,8,.55); display: grid; align-content: start; justify-items: center; padding: 14vh 16px 16px; }
+.help { width: min(640px, 100%); padding: 20px 22px 22px; outline: none; border-radius: var(--r-sheet); background: rgba(24,20,32,.86); -webkit-backdrop-filter: blur(28px) saturate(160%); backdrop-filter: blur(28px) saturate(160%); box-shadow: inset 0 1px 0 rgba(255,255,255,.16), inset 0 0 0 1px rgba(255,255,255,.08), 0 24px 60px rgba(0,0,0,.6); }
+.help h2 { margin: 0 0 4px; font-size: 15px; line-height: 22px; font-weight: 600; color: var(--ink-hi); }
+.help p { margin: 0 0 14px; font-size: 13px; line-height: 18px; color: var(--ink-2); }
+.help .help-note { margin: 14px 0 0; }
+.help-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 6px 24px; }
+.help-row { display: flex; align-items: center; gap: 10px; min-height: 28px; font-size: 13px; color: var(--ink-2); }
+.help-row .keys { display: inline-flex; align-items: center; gap: 4px; min-width: 96px; flex: none; }
+.help-row .or { font-size: 11px; color: var(--ink-3); padding: 0 2px; }
+.help kbd.cap { display: inline-flex; align-items: center; justify-content: center; min-width: 22px; height: 22px; padding: 0 6px; border-radius: 6px; background: rgba(255,255,255,.08); box-shadow: inset 0 0 0 1px rgba(255,255,255,.10); font: 500 11px/22px var(--font); color: var(--ink); }
+
+@media (max-width: 900px) {
+  .set-val .sub { display: none; }
+  .set-grid .kv { min-height: 52px; }
+}
+@media (max-width: 600px) {
+  .help-grid { grid-template-columns: minmax(0, 1fr); }
+}

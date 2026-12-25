@@ -1,0 +1,148 @@
+{
+  "title": "Three offers (example)",
+  "kind": "Job offer",
+  "crumb": "Public company vs. startup vs. remote · example numbers",
+  "summary": "Every part of a simulation in one file. Pepper starts a new simulation from it.",
+  "plan": {
+    "version": 2,
+    "global": {
+      "asOf": "2026-10-01",
+      "horizon": 2031,
+      "birthYear": 2000,
+      "cash": 12000, "roth": 4000, "brokerage": 9000, "k401": 0,
+      "q4Monthly": 2000,
+      "q4Events": [{ "label": "Holidays", "amount": -500 }],
+      "cashApy": 3, "investReturn": 5, "bracketIndex": 2.5, "iraAnnual": 7500,
+      "rsuHandling": "sell", "divYield": 1.3, "retireTaxRate": 22,
+      "strategy": { "cashMode": "months", "cashMonths": 6, "cashFixed": 30000, "retire": "pct", "retirePct": 10, "surplus": "taxable", "pauseNegative": "off" },
+      "housing": {
+        "type": "studio", "roommates": 0, "growth": 5, "rentsYear": 2026,
+        "rents": { "studio": 3500, "br1": 4500, "br2": 6000, "br3": 8000 },
+        "utilities": { "studio": 130, "br1": 160, "br2": 200, "br3": 250 }
+      }
+    },
+    "options": {
+      "bigtech": {
+        "name": "Big tech",
+        "color": "opt1",
+        "start": "2027-03-01",
+        "signOn": 20000,
+        "signOnClawback": { "months": 24, "prorated": true },
+        "pay": {
+          "raise": 3,
+          "bonus": { "pct": 10, "month": 3 },
+          "levels": [
+            { "name": "Engineer", "base": 155000, "refresh": 0 },
+            { "name": "Engineer II", "after": 2, "base": 185000, "grant": 90000, "refresh": 50000 },
+            { "name": "Senior", "after": 3, "base": 225000, "grant": 150000, "refresh": 100000 }
+          ]
+        },
+        "equity": {
+          "kind": "rsu",
+          "newHire": 150000,
+          "vestEveryMonths": 3,
+          "vestPcts": [0, 0, 0, 25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25, 6.25],
+          "priceGrowth": 0,
+          "refresh": { "month": 4, "startYear": 2028, "afterPromotion": true, "delayMonths": 6 }
+        },
+        "k401Annual": 10000, "matchRate": 100, "matchMax": 5000, "afterTax": true,
+        "perks": [
+          { "label": "Phone and internet", "kind": "wage", "monthly": 100 },
+          { "label": "Commuter benefit", "kind": "commuter", "monthly": 100 },
+          { "label": "Equipment allowance", "kind": "oneTime", "amount": 500 }
+        ],
+        "office": { "days": 3, "freeLunch": true, "homeRoundTrip": 30 },
+        "moveOn": "2027-09",
+        "moveIn": { "furniture": 2500, "depositAuto": true, "moving": 500, "misc": 400, "contingency": 1000 },
+        "expenses": {
+          "preStart": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 100, "wellness": 50, "gas": 80, "commute": 0, "gym": 0, "selfCare": 40, "other": 50, "clothes": 100, "subscriptions": 25, "software": 40 },
+          "home": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 150, "wellness": 50, "gas": 80, "commute": 200, "gym": 40, "selfCare": 40, "other": 100, "clothes": 100, "subscriptions": 25, "software": 40 },
+          "city": { "rent": 0, "restaurants": 500, "groceries": 400, "nightlife": 200, "wellness": 50, "gas": 0, "commute": 140, "gym": 80, "selfCare": 60, "other": 150, "clothes": 100, "subscriptions": 25, "software": 40 }
+        }
+      },
+      "startup": {
+        "name": "Startup",
+        "color": "opt2",
+        "start": "2027-07-12",
+        "signOn": 5000,
+        "signOnClawback": { "months": 6, "prorated": false },
+        "pay": {
+          "raise": 3,
+          "levels": [
+            { "name": "Engineer", "base": 163000 },
+            { "name": "Senior", "after": 2, "base": 188000 }
+          ]
+        },
+        "equity": {
+          "kind": "options",
+          "options": 20000, "strike": 4.5, "pref": 4.5, "fdShares": 10000000,
+          "dilution": 20, "taxRate": 35, "cliffMonths": 12, "vestMonths": 48,
+          "outcomes": [
+            { "name": "Closes", "valuation": 0, "prob": 55 },
+            { "name": "Sold for what it raised", "valuation": 50000000, "prob": 21 },
+            { "name": "Sold well", "valuation": 200000000, "prob": 16 },
+            { "name": "Goes public", "valuation": 1000000000, "prob": 8 }
+          ]
+        },
+        "k401Annual": 8000, "matchRate": 0, "matchMax": 0, "afterTax": false,
+        "perks": [],
+        "office": null,
+        "moveOn": "2027-07",
+        "moveIn": { "furniture": 2500, "depositAuto": true, "moving": 500, "misc": 400, "contingency": 1000 },
+        "expenses": {
+          "preStart": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 100, "wellness": 50, "gas": 80, "commute": 0, "gym": 0, "selfCare": 40, "other": 50, "clothes": 100, "subscriptions": 25, "software": 40 },
+          "home": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 150, "wellness": 50, "gas": 80, "commute": 200, "gym": 40, "selfCare": 40, "other": 100, "clothes": 100, "subscriptions": 25, "software": 40 },
+          "city": { "rent": 0, "restaurants": 500, "groceries": 400, "nightlife": 200, "wellness": 50, "gas": 0, "commute": 140, "gym": 80, "selfCare": 60, "other": 150, "clothes": 100, "subscriptions": 25, "software": 40 }
+        }
+      },
+      "remote": {
+        "name": "Remote",
+        "color": "opt3",
+        "start": "2027-02-01",
+        "signOn": 0,
+        "pay": { "raise": 3, "base": 150000, "bonus": { "pct": 8, "month": 2 } },
+        "equity": null,
+        "k401Annual": 9000, "matchRate": 50, "matchMax": 4500, "afterTax": false,
+        "perks": [
+          { "label": "Internet", "kind": "wage", "monthly": 75 },
+          { "label": "Equipment allowance", "kind": "oneTime", "amount": 1500 }
+        ],
+        "office": null,
+        "moveOn": null,
+        "moveIn": {},
+        "expenses": {
+          "preStart": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 100, "wellness": 50, "gas": 80, "commute": 0, "gym": 0, "selfCare": 40, "other": 50, "clothes": 100, "subscriptions": 25, "software": 40 },
+          "home": { "rent": 0, "restaurants": 300, "groceries": 250, "nightlife": 150, "wellness": 50, "gas": 80, "commute": 200, "gym": 40, "selfCare": 40, "other": 100, "clothes": 100, "subscriptions": 25, "software": 40 }
+        }
+      }
+    },
+    "events": [
+      { "id": "trip", "label": "Summer trip", "date": "2027-08", "amount": -1200, "applies": "all" },
+      { "id": "laptop", "label": "New laptop", "date": "2027-09", "amount": -1800, "applies": ["startup", "remote"], "note": "Big tech provides one" },
+      { "id": "reloc", "label": "Relocation bonus", "date": "2027-10", "amount": 4000, "applies": "bigtech" }
+    ],
+    "scorecard": {
+      "factors": [
+        { "name": "What you’d learn", "weight": 5, "scores": { "bigtech": 3, "startup": 5, "remote": 2 } },
+        { "name": "Good mentors", "weight": 3, "scores": { "bigtech": 4, "startup": 2, "remote": 3 } },
+        { "name": "Your own projects", "weight": 2, "scores": { "bigtech": 2, "startup": 5, "remote": 3 } },
+        { "name": "Work-life balance", "weight": 4, "scores": { "bigtech": 4, "startup": 2, "remote": 5 } },
+        { "name": "If it goes wrong", "weight": 3, "scores": { "bigtech": 5, "startup": 1, "remote": 4 } }
+      ]
+    }
+  },
+  "levers": [
+    { "path": "options.bigtech.pay.levels.1.after", "type": "seg", "label": "Promotion to Engineer II", "opts": [[null, "Never"], [1.5, "1.5 yrs"], [2, "2 yrs"], [3, "3 yrs"]], "hint": "Years after you start. Senior follows its own number of years after that, and is off if this one is." },
+    { "path": "options.bigtech.equity.priceGrowth", "type": "range", "min": -30, "max": 30, "step": 1, "format": "pctYr", "label": "Stock price change", "hint": "Grants are made in dollars; this changes what each vest is worth." },
+    { "path": "options.bigtech.office.days", "type": "range", "min": 0, "max": 5, "step": 0.5, "format": "days", "label": "Office days per week", "hint": "Sets the home commute while you live at home, free lunches, and subway rides in the city." },
+    { "path": "options.startup.pay.raise", "type": "range", "min": 0, "max": 10, "step": 0.5, "format": "pctYr", "label": "Yearly raise", "hint": "The letter doesn’t promise one, so this is your guess." }
+  ],
+  "locked": {
+    "options.bigtech.start": "Offer letter",
+    "options.bigtech.signOn": "Offer letter",
+    "options.startup.equity.options": "Offer letter"
+  },
+  "sources": [
+    { "label": "IRS: 2026 401(k) and IRA limits", "url": "https://www.irs.gov/newsroom/401k-limit-increases-to-24500-for-2026-ira-limit-increases-to-7500" }
+  ]
+}

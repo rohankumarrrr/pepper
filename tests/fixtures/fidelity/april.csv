@@ -1,0 +1,17 @@
+
+
+Run Date,Account,Account Number,Action,Symbol,Description,Type,Price ($),Quantity,Commission ($),Fees ($),Accrued Interest ($),Amount ($),Settlement Date
+04/23/2026,Rollover IRA,800000001,CONV. TO ROTH IRA VS 800-000002-1 AAA ETF UNITS (AAA) (Cash),AAA,AAA ETF UNITS,Cash,"","-1","","","","-110",""
+04/23/2026,ROTH IRA,800000002,ROTH CONVERSION VS 800-000001-1 AAA ETF UNITS (AAA) (Cash),AAA,AAA ETF UNITS,Cash,"",1,"","","",110,""
+04/22/2026,Rollover IRA,800000001,CONV TO ROTH IRA VS 800-000002-1 (Cash),"",No Description,Cash,"",0,"","","","-105",""
+04/22/2026,ROTH IRA,800000002,ROTH CONVERSION VS 800-000001-1 (Cash),"",No Description,Cash,"",0,"","","",105,""
+04/21/2026,Rollover IRA,800000001,YOU BOUGHT AAA ETF UNITS (AAA) (Cash),AAA,AAA ETF UNITS,Cash,105,1,"","","","-105",04/22/2026
+04/20/2026,Rollover IRA,800000001,ROLLOVER CASH DIRECT ROLLOVER FROM PLAN 99999 SOME 401(K) PLAN (Cash),"",No Description,Cash,"",0,"","","",210,""
+04/20/2026,SOME 401(K) PLAN,99999,Withdrawals,,VANGUARD TARGET 2060,,,"-2",,,,"-210",
+04/10/2026,Individual,X00000001,REINVESTMENT FIDELITY GOVERNMENT MONEY MARKET (SPAXX) (Cash),SPAXX,FIDELITY GOVERNMENT MONEY MARKET,Cash,1,0.5,"","","","-0.5",""
+04/10/2026,Individual,X00000001,DIVIDEND RECEIVED FIDELITY GOVERNMENT MONEY MARKET (SPAXX) (Cash),SPAXX,FIDELITY GOVERNMENT MONEY MARKET,Cash,"",0,"","","",0.5,""
+03/20/2026,Individual,X00000001,DIVIDEND RECEIVED AN INDEX FUND (FUND) (Cash),FUND,AN INDEX FUND,Cash,"",0,"","","",1,""
+
+The data and information in this spreadsheet is provided to you solely for your use and is not for distribution.
+
+Date downloaded 04/29/2026 09:02 pm

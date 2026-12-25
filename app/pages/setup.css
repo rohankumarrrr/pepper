@@ -1,0 +1,32 @@
+.su-page { display: flex; flex-direction: column; gap: 12px; max-width: 760px; }
+.su-head { display: flex; align-items: center; gap: 12px; min-height: 44px; color: inherit; text-decoration: none; }
+.su-head .name, .su-head .sub { display: block; }
+.su-head[aria-disabled="true"] { opacity: .55; pointer-events: none; }
+.su-body { display: flex; flex-direction: column; gap: 12px; padding-top: 14px; margin-top: 12px; border-top: 1px solid var(--card-edge); }
+.su-acts { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; }
+.su-home .su-acts { margin-top: 12px; }
+.su-prog { margin-bottom: 8px; }
+.su-list { margin: 0; padding-left: 18px; display: flex; flex-direction: column; gap: 6px; }
+.su-page code, .su-list-card code { font-size: 12px; overflow-wrap: anywhere; color: var(--ink-hi); }
+.su-msg { font-size: 13px; line-height: 18px; color: var(--acc-ink); }
+.su-fold summary { list-style: none; cursor: pointer; }
+.su-fold summary::-webkit-details-marker { display: none; }
+.su-token { display: flex; flex-direction: column; gap: 8px; margin-top: 10px; }
+.su-line { display: flex; gap: 8px; }
+.su-line .field { flex: 1; min-width: 0; }
+.su-secret { display: flex; flex-direction: column; gap: 6px; margin-top: 10px; }
+.su-accts { display: flex; flex-direction: column; }
+.su-acct { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 200px) 84px auto; align-items: center; gap: 10px; padding: 10px 0; border-top: 1px solid var(--card-edge); }
+.su-acct:first-child { border-top: 0; padding-top: 0; }
+.su-bal { text-align: right; }
+.su-on { display: inline-flex; align-items: center; gap: 8px; min-height: 32px; white-space: nowrap; }
+.su-form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.su-form label { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.su-form .wide { grid-column: 1 / -1; }
+
+@media (max-width: 600px) {
+  .su-form { grid-template-columns: minmax(0, 1fr); }
+  .su-acct { grid-template-columns: minmax(0, 1fr) auto; }
+  .su-acct .su-name { grid-column: 1 / -1; }
+  .su-bal { display: none; }
+}

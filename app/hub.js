@@ -1,0 +1,606 @@
+(function () {
+'use strict';
+const { $, $$, esc, hideTip, optionStyles } = window.Kit;
+const T = window.Tax, DE = window.Decision, PS = window.PepperState;
+const { mergeDeep, isArchived, kindsFor, payOfOption, payPartsOfOption, vestsOfOption, investOfOption } = PS;
+
+const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
+const dateLabel = d => { const [y, m, dd] = d.split('-').map(Number); return `${MONTHS[m - 1]} ${dd}, ${y}`; };
+
+// External: Cloudflare Access answers an expired session with a cross-site login redirect, which fetch reports as "Failed to fetch".
+const SIGNED_OUT = 'Your sign-in to Pepper ran out. Reload the page to sign in again.';
+let signedOut = false;
+async function checkSignIn() {
+  if (!signedOut) try { signedOut = (await fetch('/api/whoami', { cache: 'no-store', redirect: 'manual' })).type === 'opaqueredirect'; } catch (e) {  }
+  if (signedOut) showSignIn();
+  return signedOut;
+}
+async function call(url, opts) {
+  try { return await fetch(url, opts); } catch (e) {
+    const out = await checkSignIn();
+    throw Object.assign(new Error(out ? SIGNED_OUT : 'Couldn’t reach Pepper. Check your connection and try again.'), { code: out ? 'signedOut' : 'offline' });
+  }
+}
+async function get(key) {
+  const r = await call('/api/data/' + key, { cache: 'no-store' });
+  if (!r.ok) throw new Error(`${key}: ${r.status}`);
+  return /json/.test(r.headers.get('content-type') || '') ? r.json() : r.text();
+}
+const ownWrites = new Map();
+async function put(key, data, headers) {
+  const text = typeof data === 'string';
+  ownWrites.set(key, Date.now());
+  const r = await call('/api/data/' + key, {
+    method: 'PUT', body: text ? data : JSON.stringify(data, null, 2),
+    headers: Object.assign({ 'content-type': text ? 'text/markdown' : 'application/json' }, headers || {}),
+  });
+  if (r.status === 409) { const e = new Error('conflict'); e.code = 'conflict'; throw e; }
+  if (!r.ok) throw new Error('Save failed: ' + r.status);
+  return r.json();
+}
+
+const S = {
+  decisions: [], plans: {}, planDocs: {}, models: {}, me: {}, accounts: { accounts: [], buckets: {} }, balances: [], netWorth: [],
+  actuals: [], catMap: { categories: [], buckets: {} }, periods: { plan: { periods: [] } }, daily: [], taxYears: [], tax: {}, lastImport: null,
+  view: 'home', taxYear: null,
+  get today() { return todayStr(); },
+};
+
+function setStatus(s, text) {
+  const el = $('#save-status');
+  el.dataset.s = s;
+  el.dataset.said = text || { loading: 'Loading…', saved: 'All changes saved', saving: 'Saving…', error: 'Couldn’t save. Try again.', conflict: 'Changed elsewhere. Reload to continue.', ready: 'Up to date' }[s] || s;
+  syncNote();
+}
+
+function styleModel(id) {
+  const d = S.decisions.find(x => x.id === id), M = S.models[id];
+  if (M.flow) {
+    const options = Object.entries(M.defaults.paths || {}).map(([key, P]) => ({ key, name: P.name, color: P.color }));
+    M.styles = optionStyles(options);
+    M.options = options.map(o => Object.assign(o, { mark: M.styles[o.key].mark, color: M.styles[o.key].color }));
+    return;
+  }
+  const reg = Object.fromEntries((d.options || []).map(o => [o.key, o])), keys = M.options.map(o => o.key);
+  M.options = keys.map(k => Object.assign({ key: k, name: M.shared.options[k].name, color: M.shared.options[k].color, logo: M.shared.options[k].logo }, reg[k] || {}));
+  M.styles = optionStyles(M.options);
+  for (const o of M.options) o.mark = M.styles[o.key].mark;
+  const fullYear = O => { const p = DE.parseD(O.start); return p.y + (p.m > 1 || p.d > 15 ? 1 : 0); };
+  M.year = Math.min(M.horizon, Math.max(...keys.map(k => fullYear(M.shared.options[k]))));
+  M.withOptions = keys.filter(k => (M.shared.options[k].equity || {}).kind === 'options').map(k => M.shared.options[k].name);
+}
+function simulateDecision(id) {
+  if (S.models[id].flow) return;
+  PS.simulateDecision(S, id);
+  styleModel(id);
+}
+function costSources() {
+  const out = [], bd = baseDecision();
+  for (const d of S.decisions.filter(x => !isArchived(x))) {
+    const M = S.models[d.id];
+    if (!M || M.flow) continue;
+    for (const [key, O] of Object.entries((M && M.shared && M.shared.options) || {})) out.push({
+      id: `decision:${d.id}:${key}`, decision: d.id, option: key, name: O.name, title: d.title, base: (d.decided || d.base) === key, start: O.start,
+      onPlan: !!bd && bd.id === d.id && (d.decided || d.base) === key,
+      profileOf: (kind, y) => DE.costsFor(M.shared, key, kind, y).prof, kindOf: kindsFor(O), payOf: payOfOption(M, key), payParts: payPartsOfOption(M, key),
+      vests: vestsOfOption(M, key), investOf: investOfOption(M, key),
+    });
+  }
+  return out;
+}
+
+function refreshPlannedPeriods() {
+  const doc = S.periods, changed = PS.settle(S, simulateDecision);
+  if (!changed) return;
+  const base = doc.savedAt;
+  doc.savedAt = new Date().toISOString();
+  put('budgets/periods', { savedAt: doc.savedAt, plan: Object.assign({}, doc.plan, { periods: changed }) }, base ? { 'if-match': base } : {}).catch(() => {});
+}
+
+const baseDecision = () => PS.baseDecision(S);
+
+function buildTabs() {
+  const row = $('#tb-row');
+  if (!row) return;
+  row.innerHTML = '<span class="tb-lens" id="tb-lens" aria-hidden="true"></span>' + $$('.side .nv[data-page]').map(a => {
+    const k = a.dataset.page, svg = a.querySelector('svg'), count = a.querySelector('.count');
+    const label = Array.from(a.childNodes || []).filter(n => n.nodeType === 3).map(n => n.textContent).join('').trim();
+    return `<a href="#${k}" data-tab="${k}">${svg ? svg.outerHTML.replace('class="i16"', 'class="i24"') : ''}<span class="tb-l">${esc(label)}</span>${count ? `<span class="${count.className}" id="${count.id}-tab" hidden></span>` : ''}</a>`;
+  }).join('');
+  row.addEventListener('scroll', fadeTabs, { passive: true });
+  for (const a of $$(SIM_OPENERS)) {
+    a.setAttribute('aria-haspopup', 'dialog');
+    a.setAttribute('aria-expanded', 'false');
+    a.addEventListener('click', e => { e.preventDefault(); if (simPop) closeSimPop(); else openSimPop(a); });
+  }
+  row.addEventListener('click', e => {
+    const a = e.target.closest && e.target.closest('a[data-tab]');
+    if (a && !e.defaultPrevented && a.getAttribute('href') === location.hash) window.UI.scrollTo(0, true);
+  });
+  const scrim = $('#sim-pop-scrim');
+  if (scrim) scrim.addEventListener('click', () => closeSimPop());
+  fadeTabs();
+}
+const SIM_OPENERS = '.side .nv[data-page="simulations"], #tb-row a[data-tab="simulations"]';
+let simPop = null, simFrom = null;
+function openSimPop(from) {
+  const [, arg, sub] = (location.hash || '').slice(1).split('/');
+  simFrom = from || null;
+  simPop = document.createElement('section');
+  simPop.id = 'sim-pop';
+  simPop.className = 'sim-pop gpanel';
+  simPop.setAttribute('role', 'dialog');
+  simPop.setAttribute('aria-label', 'Simulations');
+  simPop.innerHTML = `<div class="sim-pop-h"><h2>Simulations</h2></div><div class="sim-pop-b">${window.Pages.simulations.menu(pageCtx(arg ? decodeURIComponent(arg) : null, sub ? decodeURIComponent(sub) : null))}</div>`;
+  simPop.addEventListener('click', e => { if (e.target.closest && e.target.closest('a[href]')) setTimeout(closeSimPop, 0); });
+  $('.app').appendChild(simPop);
+  const link = $('.side .nv[data-page="simulations"]').getBoundingClientRect();
+  simPop.style.setProperty('--at', `${Math.max(8, Math.min(link.top - 12, window.innerHeight - simPop.offsetHeight - 8))}px`);
+  const first = simPop.querySelector('.simi[aria-current]') || simPop.querySelector('.simi');
+  if (from && first) first.focus({ preventScroll: true });
+  const scrim = $('#sim-pop-scrim');
+  if (scrim) scrim.hidden = false;
+  $$(SIM_OPENERS).forEach(a => a.setAttribute('aria-expanded', 'true'));
+}
+function closeSimPop() {
+  if (!simPop) return;
+  const held = simPop.contains(document.activeElement);
+  simPop.remove();
+  simPop = null;
+  if (held && simFrom) simFrom.focus({ preventScroll: true });
+  const scrim = $('#sim-pop-scrim');
+  if (scrim) scrim.hidden = true;
+  $$(SIM_OPENERS).forEach(a => a.setAttribute('aria-expanded', 'false'));
+}
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && simPop) { e.preventDefault(); closeSimPop(); } });
+function fadeTabs() {
+  const row = $('#tb-row');
+  if (!row || !row.toggleAttribute) return;
+  const more = row.scrollWidth > row.clientWidth + 1;
+  row.toggleAttribute('data-more-start', more && row.scrollLeft > 2);
+  row.toggleAttribute('data-more-end', more && row.scrollLeft + row.clientWidth < row.scrollWidth - 2);
+}
+function showTab(smooth) {
+  const row = $('#tb-row'), cur = row && row.querySelector('a[aria-current]');
+  if (window.Motion) { window.Motion.lens($('#tb-lens'), cur); window.Motion.lens($('#side-lens'), $('.side .nv[aria-current]')); }
+  if (!cur || !row.scrollTo || !(row.scrollWidth > row.clientWidth)) return;
+  const left = cur.offsetLeft - (row.clientWidth - cur.offsetWidth) / 2;
+  row.scrollTo({ left: Math.max(0, left), behavior: smooth ? 'smooth' : 'auto' });
+}
+const TYPED = 'input:not([type="checkbox"]):not([type="radio"]):not([type="range"]):not([type="file"]):not([type="button"]), textarea, [contenteditable="true"]';
+let typingT = 0;
+document.addEventListener('focusin', e => { if (e.target && e.target.matches && e.target.matches(TYPED)) { clearTimeout(typingT); document.documentElement.setAttribute('data-typing', ''); } });
+document.addEventListener('focusout', e => { if (e.target && e.target.matches && e.target.matches(TYPED)) typingT = setTimeout(() => document.documentElement.removeAttribute('data-typing'), 120); });
+
+async function boot() {
+  buildTabs();
+  pullToRefresh();
+  setStatus('loading');
+  if (window.ReviewCard) window.ReviewCard.onSaved = () => { if (!S.live) setTimeout(scheduleReload, 1500); };
+  await loadAll();
+  S.day = todayStr();
+  setStatus('ready');
+  route();
+  readWaiting();
+  connectLive();
+  autoPull();
+  syncTaxEvents();
+}
+async function readHub() {
+  const early = window.pepperHub;
+  window.pepperHub = null;
+  const r = (early && (await early.catch(() => null))) || (await call('/api/hub', { cache: 'no-store' }));
+  if (!r.ok) throw new Error(`Pepper's data: ${r.status}`);
+  return r.json();
+}
+async function loadAll() {
+  const H = await readHub(), docs = H.docs;
+  S.hubDocs = docs;
+  for (const d of docs.decisions) {
+    const def = docs[`decision/${d.id}`], flow = def.type === 'cashflow', doc = docs[`plan/${d.id}`];
+    if (!flow && !def.plan) throw new Error(`${d.id} has no plan`);
+    S.planDocs[d.id] = flow && !(doc && doc.plan) ? { savedAt: null, plan: {} } : doc;
+  }
+  PS.load(S, PS.fromHub(H));
+  if (S.invError) console.error('Investments', S.invError);
+  for (const d of S.decisions) if (!S.models[d.id].error) styleModel(d.id);
+  const failed = S.decisions.map(d => S.models[d.id]).find(M => M.error);
+  if (failed) throw new Error(failed.error);
+  refreshPlannedPeriods();
+  syncNote();
+}
+
+let refreshingNow = false;
+const timeLabel = iso => { const d = new Date(iso); return `${MONTHS[d.getMonth()]} ${d.getDate()}, ${d.toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' })}`; };
+function agoLabel(iso) {
+  const min = Math.round((Date.now() - new Date(iso).getTime()) / 60000);
+  if (min < 1) return 'just now';
+  if (min < 60) return `${min} min ago`;
+  if (min < 24 * 60) return `${Math.round(min / 60)} hr ago`;
+  return timeLabel(iso);
+}
+function syncNote() {
+  const li = S.lastImport, checked = S.checkedAt && (!li || !li.importedAt || S.checkedAt > Date.parse(li.importedAt)) ? new Date(S.checkedAt).toISOString() : null;
+  const t = li && li.importedAt ? `Last new data ${timeLabel(li.importedAt)}${checked ? `; checked your banks ${timeLabel(checked)}` : ''}${li.coverage && li.coverage.transactionsThrough ? `; transactions through ${dateLabel(li.coverage.transactionsThrough)}` : ''}. Pepper checks when you open it and every 30 minutes, reading what Plaid last fetched from your banks; Refresh asks them for anything newer.` : S.needs ? 'No banks connected yet' : 'Not refreshed yet';
+  $$('[data-refresh]').forEach(b => { b.title = t; });
+  const st = $('#save-status'), n = $('#sync-note');
+  const sync = st && /^(ready|saved)$/.test(st.dataset.s) && !S.pulling ? (S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
+  if (st) {
+    if (sync) st.dataset.sync = sync; else delete st.dataset.sync;
+    const said = sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
+    if (st.textContent !== said) st.textContent = said;
+  }
+  if (!n) return;
+  const when = li && li.importedAt ? agoLabel(checked || li.importedAt) : null;
+  const never = S.needs ? 'No banks connected yet' : 'Not refreshed yet';
+  n.textContent = S.pulling ? 'Checking your banks…'
+    : S.pullError ? (sync ? (li && li.importedAt ? `As of ${agoLabel(li.importedAt)}` : never) : 'Refresh failed')
+    : when ? `Refreshed ${when}` : never;
+  n.title = S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
+  if (st) st.title = sync ? n.title : '';
+}
+setInterval(syncNote, 60000);
+
+let liveLastInput = 0, reloadT = null;
+['input', 'keydown', 'pointerdown'].forEach(t => addEventListener(t, () => { liveLastInput = Date.now(); }, true));
+const busyTyping = () => { const a = document.activeElement; return Date.now() - liveLastInput < 3000 && a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
+function scheduleReload() {
+  clearTimeout(reloadT);
+  reloadT = setTimeout(async () => {
+    if (busyTyping() || refreshingNow || ($('#save-status') || {}).dataset?.s === 'saving') return scheduleReload();
+    try { await loadAll(); route(); } catch (e) {  }
+  }, 400);
+}
+function showUpdate() {
+  if ($('#update-bar')) return;
+  const bar = document.createElement('div');
+  bar.id = 'update-bar'; bar.className = 'update-bar'; bar.setAttribute('role', 'status');
+  bar.innerHTML = '<span>Pepper has been updated.</span><button type="button" class="btn sm pri">Reload</button>';
+  bar.querySelector('button').addEventListener('click', () => location.reload());
+  $('#main').prepend(bar);
+}
+function showSignIn() {
+  if ($('#signin-bar')) return;
+  const bar = document.createElement('div');
+  bar.id = 'signin-bar'; bar.className = 'update-bar'; bar.setAttribute('role', 'alert');
+  bar.innerHTML = '<span>Your sign-in to Pepper ran out, so this page can’t load or save.</span><button type="button" class="btn sm pri">Sign in again</button>';
+  bar.querySelector('button').addEventListener('click', () => location.reload());
+  $('#main').prepend(bar);
+}
+function connectLive() {
+  let retry = 500;
+  (function open() {
+    let ws, opened = false;
+    try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/__live`); } catch (e) { return; }
+    ws.onopen = () => { retry = 500; opened = true; S.live = true; };
+    ws.onmessage = e => {
+      let m; try { m = JSON.parse(e.data); } catch (err) { return; }
+      if (m.t === 'hello') {
+        S.checkedAt = m.checkedAt; syncNote();
+        if (m.version) { if (!S.version) S.version = m.version; else if (m.version !== S.version) showUpdate(); }
+      }
+      if (m.t === 'pull') {
+        S.pulling = m.state === 'running';
+        S.pullError = m.state === 'error' ? m.message : null;
+        if (m.checkedAt) S.checkedAt = m.checkedAt;
+        syncNote();
+      }
+      if (m.t === 'data' && S.decisions) {
+        const theirs = (m.keys || []).filter(k => !(Date.now() - (ownWrites.get(k) || 0) < 3000));
+        if (theirs.includes('agent-writes')) readWaiting();
+        if (theirs.length) scheduleReload();
+      }
+    };
+    ws.onclose = () => { S.live = false; if (!opened) checkSignIn(); setTimeout(open, retry = Math.min(retry * 2, 10000)); };
+  })();
+}
+const autoPull = () => fetch('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' })
+  .then(r => r.json()).then(o => { if (o) setNeeds(o.needs || null); }).catch(() => checkSignIn());
+function setNeeds(needs) {
+  if (S.needs === needs) return;
+  S.needs = needs;
+  syncNote();
+  if (S.day && !busyTyping() && ['home', 'setup', 'accounts'].includes(S.view)) route();
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoPull(); });
+setInterval(() => {
+  if (!S.decisions || S.day === todayStr()) return;
+  S.day = todayStr();
+  for (const d of S.decisions) simulateDecision(d.id);
+  refreshPlannedPeriods();
+  if (!busyTyping()) route();
+  autoPull();
+}, 60 * 1000);
+async function refreshBanks() {
+  if (refreshingNow) return;
+  refreshingNow = true;
+  $$('[data-refresh]').forEach(b => { b.disabled = true; b.setAttribute('aria-busy', 'true'); });
+  setStatus('saving', 'Refreshing…');
+  try {
+    const r = await call('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
+    const out = await r.json().catch(() => ({}));
+    if (out.error === 'not_set_up') { setNeeds(out.needs); setStatus('ready'); location.hash = 'setup'; return; }
+    if (!r.ok) throw new Error(out.error === 'running' ? 'A refresh is already running.' : out.message || `Refresh failed (${r.status}).`);
+    await loadAll();
+    route();
+    const odd = (out.notes || []).filter(n => /doesn.t know|doesn.t have|needs attention|no connection has|more than one|no line of their own/.test(n));
+    const banks = out.banks || null, refused = banks && banks.refused.length && !banks.asked.length ? banks.refused[0] : null;
+    setStatus(odd.length ? 'error' : 'saved', odd.length ? `Refreshed, but check: ${odd[0]}` : refused ? `Refreshed with what Plaid last had: it wouldn’t fetch from your banks on demand (${refused.code})` : `Refreshed: transactions through ${dateLabel(out.through)}${out.plaid && out.plaid.added ? `, ${out.plaid.added} new` : ''}`);
+  } catch (e) { setStatus('error', e.message); }
+  finally { refreshingNow = false; $$('[data-refresh]').forEach(b => { b.disabled = false; b.removeAttribute('aria-busy'); }); syncNote(); }
+}
+document.addEventListener('click', e => { if (e.target.closest('[data-refresh]')) refreshBanks(); });
+const PULL_REACH = 72, PULL_MAX = 110, PULL_GIVE = 0.5;
+function pullToRefresh() {
+  const main = $('#main'), cue = $('#pull-cue');
+  if (!main || !cue) return;
+  cue.innerHTML = window.UI.icon('refresh');
+  let y0 = null, pulled = 0;
+  const show = (d, spin) => {
+    cue.style.setProperty('--pull', String(Math.min(d, PULL_MAX)));
+    cue.toggleAttribute('data-ready', d >= PULL_REACH);
+    cue.toggleAttribute('data-spin', !!spin);
+    cue.hidden = !spin && d <= 0;
+  };
+  main.addEventListener('touchstart', e => { y0 = !refreshingNow && main.scrollTop <= 0 && e.touches.length === 1 ? e.touches[0].clientY : null; pulled = 0; }, { passive: true });
+  main.addEventListener('touchmove', e => {
+    if (y0 == null) return;
+    const dy = e.touches[0].clientY - y0;
+    pulled = dy > 0 && main.scrollTop <= 0 ? dy * PULL_GIVE : 0;
+    show(pulled);
+  }, { passive: true });
+  const end = () => {
+    if (y0 == null) return;
+    y0 = null;
+    if (pulled >= PULL_REACH && !refreshingNow) { show(PULL_REACH, true); refreshBanks().finally(() => show(0)); } else show(0);
+    pulled = 0;
+  };
+  main.addEventListener('touchend', end, { passive: true });
+  main.addEventListener('touchcancel', () => { y0 = null; pulled = 0; show(0); }, { passive: true });
+}
+
+const CATS = () => S.catMap.categories || [];
+const netWorthNow = () => OV.netWorthView({ netWorth: S.netWorth, lastImport: S.lastImport, balances: S.balances, accounts: S.accounts.accounts });
+const nwPoints = N => {
+  const pts = [...S.netWorth].sort((a, b) => (a.date < b.date ? -1 : 1)), last = pts[pts.length - 1];
+  if (last && N && N.pending) pts[pts.length - 1] = Object.assign({}, last, { net_worth: N.latest }, last.cash !== '' && last.cash != null ? { cash: Math.round((+last.cash + N.pending) * 100) / 100 } : {});
+  return pts;
+};
+function taxResult(year) {
+  const t = S.tax[year];
+  if (!t) return null;
+  try { t.result = T.estimateReturn(t.inputs); t.error = null; } catch (e) { t.result = null; t.error = e.message; }
+  return t.result;
+}
+
+function ledgerSync(result) {
+  const want = T.ledgerEvents(result).map(w => Object.assign({}, w, { applies: 'all' }));
+  const have = want.map(w => S.events.find(e => e.id === w.id) || null), extra = S.events.some(e => T.LEDGER_IDS.includes(e.id) && !want.some(w => w.id === e.id));
+  const inSync = !extra && want.every((w, k) => have[k] && have[k].amount === w.amount && String(have[k].date).slice(0, 7) === w.date);
+  return [{ title: 'your plan', want, have, inSync }];
+}
+
+const setSub = (text, short) => { const el = $('#page-sub'); if (short == null || short === text) el.textContent = text || ''; else el.innerHTML = window.Kit.short(esc(text || ''), esc(short)); };
+const panel = {
+  drawer: false,
+  show(title, summary, html, o) {
+    o = o || {};
+    $('#hub-insp').hidden = false; $('#hub-insp-toggle').hidden = false;
+    if (panel.page !== location.hash) { panel.page = location.hash; panel.drawer = false; }
+    const t = $('#hub-insp-toggle'), ic = $('svg', t);
+    panel.icon0 = panel.icon0 || ic.outerHTML;
+    ic.outerHTML = o.icon || panel.icon0;
+    t.dataset.panel = o.id || '';
+    $('#hub-insp-title').textContent = title; $('#hub-insp-label').textContent = title; panel.count('');
+    t.title = summary || '';
+    $('#hub-insp-body').innerHTML = html;
+    panel.sync();
+    return $('#hub-insp-body');
+  },
+  hide() { $('#hub-insp').hidden = true; $('#hub-insp-toggle').hidden = true; panel.drawer = false; panel.sync(); $('#hub-insp-body').innerHTML = ''; },
+  get body() { return $('#hub-insp-body'); },
+  count(text, quiet) { const c = $('#hub-insp-count'); c.textContent = text || ''; c.classList.toggle('quiet', !!quiet); },
+  sync() {
+    const el = $('#hub-insp'), open = panel.drawer && !el.hidden;
+    el.classList.toggle('open', open);
+    $('#hub-insp-toggle').setAttribute('aria-expanded', String(open));
+    $('#hub-insp-close').setAttribute('aria-label', `Close ${$('#hub-insp-title').textContent.toLowerCase()}`);
+    window.Kit.modal($('#hub-insp-scrim'), open, [el]);
+  },
+  set(open) {
+    panel.drawer = !!open;
+    panel.sync();
+    if (open) $('#hub-insp-close').focus({ preventScroll: true });
+    else if (!$('#hub-insp-toggle').hidden) $('#hub-insp-toggle').focus({ preventScroll: true });
+  },
+};
+document.addEventListener('click', e => {
+  if (e.target.closest('#hub-insp-toggle')) panel.set($('#hub-insp-toggle').getAttribute('aria-expanded') !== 'true');
+  else if (e.target.closest('#hub-insp-close, #hub-insp-scrim')) panel.hide();
+});
+document.addEventListener('keydown', e => { if (e.key === 'Escape' && panel.drawer && !e.defaultPrevented) { e.preventDefault(); panel.hide(); } });
+let shownView = null;
+let drawnW = 0;
+const MOVED = { more: 'home', overview: 'home', accounts: 'networth/accounts', cashflow: 'networth/cashflow', investments: 'networth/investments', profile: 'settings', planned: 'plans', decisions: 'simulations', archive: 'simulations' };
+let movedTo = null;
+const PAGE_OF = { sim: 'simulations' }, NAV_OF = { capture: 'plans', setup: 'home' };
+function route() {
+  let [v0, arg, sub] = (location.hash || '#home').slice(1).split('/');
+  if (MOVED[v0]) {
+    movedTo = '#' + [MOVED[v0]].concat(arg && !(v0 === 'planned' && arg === 'all') ? [arg] : [], sub ? [sub] : []).join('/');
+    location.replace(movedTo);
+    [v0, arg, sub] = movedTo.slice(1).split('/');
+  }
+  const key = window.Pages[PAGE_OF[v0] || v0] ? PAGE_OF[v0] || v0 : 'home', page = window.Pages[key];
+  const picking = key === 'simulations' && !arg && S.decisions.length > 0;
+  if (picking) { arg = encodeURIComponent(page.opened(pageCtx()).id); history.replaceState(null, '', `#sim/${arg}`); }
+  const changed = key + '/' + (arg || '') !== shownView;
+  if (changed) { shownView = key + '/' + (arg || ''); window.UI.scrollTo(0); panel.hide(); closeSimPop(); }
+  S.view = key;
+  const nav = NAV_OF[key] || key;
+  $$('.side .nv[data-page], .tbar a[data-tab]').forEach(a => { const k = a.dataset.page || a.dataset.tab; if (k === nav) a.setAttribute('aria-current', 'page'); else a.removeAttribute('aria-current'); });
+  showTab(changed);
+  $('#page-title').textContent = page.title || '';
+  setSub('');
+  $('#page-actions').innerHTML = '';
+  hideTip();
+  const figsBefore = !changed && window.Motion ? window.Motion.figures($('#view')) : null;
+  page.render($('#view'), pageCtx(arg ? decodeURIComponent(arg) : null, sub ? decodeURIComponent(sub) : null));
+  if (picking) openSimPop();
+  if (window.Motion) { if (changed) window.Motion.enter($('#view'), nav); else window.Motion.ticked($('#view'), figsBefore); }
+  drawnW = $('#main').clientWidth;
+  paintCounts();
+}
+function paintCounts() {
+  const R = (S.hubDocs && S.hubDocs['imports/review']) || {}, done = ((S.hubDocs && S.hubDocs['budgets/txn-overrides']) || {}).overrides || {};
+  const toFile = (R.ask || []).filter(r => !done[r.id]).length, waiting = S.waiting || 0;
+  for (const [id, n] of [['#ct-file', toFile], ['#ct-file-tab', toFile], ['#ct-act', waiting], ['#ct-act-tab', waiting]]) { const el = $(id); if (el) { el.textContent = n || ''; el.hidden = !n; } }
+  const me = S.me || {}, first = String(me.name || '').trim().split(/\s+/)[0] || '';
+  if ($('#who-name')) { $('#who-name').textContent = first; $('#who-initial').textContent = first.charAt(0).toUpperCase(); }
+}
+async function readWaiting() {
+  try { const r = await call('/api/writes', { cache: 'no-store' }); const W = r.ok ? await r.json() : null; S.writes = W; S.waiting = W ? (W.pending || []).length : 0; } catch (e) { S.waiting = 0; }
+  if (S.view === 'home' || S.view === 'activity') route(); else paintCounts();
+  return S.writes;
+}
+function pageCtx(arg, sub) {
+  let bs;
+  const summary = () => (bs === undefined ? (bs = window.BudgetPage ? window.BudgetPage.summary(budgetCtx()) : null) : bs);
+  return {
+    S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, categories: CATS(), labels: Object.fromEntries(CATS()),
+    summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
+    netWorth: netWorthNow, nwPoints,
+    syncTaxEvents,
+    alerts: () => PS.alerts(S, { A: summary() && summary().A, pullError: S.pullError, taxResult, flowModel: flowModelOrNull, rewards: rewardsNow }),
+    alertAction: async (act, id) => {
+      if (act.startsWith('go:')) { location.hash = act.slice(3); return; }
+      if (act.startsWith('retry:') && window.ConnectionsCard) {
+        const cid = act.slice(6), c = ((S.connections || {}).connections || []).find(x => x.id === cid);
+        setStatus('saving', `Retrying ${(c && c.institution) || 'the bank'}…`);
+        const said = await window.ConnectionsCard.refresh(cid, (c && c.institution) || 'the bank');
+        try { await loadAll(); } catch (e) { setStatus('error', e.message); return; }
+        setStatus('saved', said);
+        route();
+        return;
+      }
+      try {
+        if (act === 'dismiss') { S.alertsDoc.dismissed[id] = todayStr(); await put('profile/alerts', S.alertsDoc); }
+        if (act === 'filed' && S.taxYear) { S.tax[S.taxYear].inputs.filed = todayStr(); await put(`taxes/${S.taxYear}/inputs`, S.tax[S.taxYear].inputs); }
+        setStatus('saved');
+      } catch (e) { setStatus('error'); }
+      route();
+    },
+    weekView: start => { const li = S.lastImport || {}; return OV.weekView({ today: todayStr(), from: start, transactions: S.transactions, daily: S.daily, bills: S.bills, A: summary() && summary().A, statements: li.statements,
+      through: (li.coverage || {}).transactionsThrough, expenses: S.expenses, events: S.events, reminders: S.reminders, path: S.path, periods: (S.periods.plan || {}).periods, labels: Object.fromEntries(CATS()) }); },
+    writes: () => S.writes, readWaiting,
+    flowCtx: (id, tab) => flowCtx(id, S.decisions.find(x => x.id === id), tab || 'overview'),
+    get, put, call, setStatus, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
+    checkSetup: async () => { const r = await call('/api/refresh', { cache: 'no-store' }); setNeeds((await r.json()).needs || null); },
+    reload: async () => { await loadAll(); route(); }, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
+    rerender: () => route(),
+  };
+}
+window.addEventListener('hashchange', () => { const skip = movedTo && location.hash === movedTo; movedTo = null; if (!skip) route(); });
+document.addEventListener('focusin', e => { if (e.target && e.target.id === 'ask' && window.Kit.palette) { e.target.blur(); window.Kit.palette.open(); } });
+window.Kit.palette.source(() => { const ctx = pageCtx(); return text => { const Q = window.Search.parse(text, ctx.today); return Object.values(window.Pages).flatMap(p => (p.find ? p.find(ctx, Q) : [])); }; });
+let resizeT = null, lastW = window.innerWidth;
+window.addEventListener('resize', () => { clearTimeout(resizeT); resizeT = setTimeout(() => { fadeTabs(); showTab(false); if (window.innerWidth !== lastW) { lastW = window.innerWidth; if (S.day) route(); } }, 150); });
+let colT = null, colWait = false;
+function redrawAtWidth() {
+  const m = $('#main');
+  if (!S.day || !m || m.hidden || !m.clientWidth || Math.abs(m.clientWidth - drawnW) < 2) return;
+  const f = document.activeElement;
+  if (f && f.matches && f.matches('input, textarea, select, [contenteditable="true"]')) { colWait = true; return; }
+  drawnW = m.clientWidth;
+  route();
+}
+if (window.ResizeObserver) new ResizeObserver(() => { clearTimeout(colT); colT = setTimeout(redrawAtWidth, 160); }).observe($('#main'));
+document.addEventListener('focusout', () => { if (colWait) setTimeout(() => { colWait = false; redrawAtWidth(); }, 0); });
+
+function rewardsNow() {
+  try { return PS.rewards(S); } catch (e) { console.error('Rewards', e); return null; }
+}
+const OV = window.Overview;
+
+const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
+function budgetCtx() {
+  return { doc: S.periods, daily: S.daily, balances: S.balances, accounts: S.accounts, categories: CATS(), lastImport: S.lastImport, today: todayStr(), put, setStatus, setSub, actions: $('#page-actions'), refresh: refreshBanks,
+    costSources, goal: PS.planGoal(S),
+    events: S.events, eventsDoc: S.eventsDoc, path: S.path, onEventsChanged: resyncEvents, deposits: S.deposits, actuals: S.actuals, bills: S.bills, transactions: S.transactions,
+    openingFor: day => PS.openingFor(S, PS.netWorthTimeline(S), day),
+    bankRun: () => PS.bankRun(S, flowModelOrNull) };
+}
+function resyncEvents() {
+  S.events = PS.planEvents(S);
+  S.reminders = S.eventsDoc.plan.reminders || [];
+  for (const d of S.decisions) { if (S.models[d.id].flow) continue; S.plans[d.id] = PS.withShared(S, d, S.plans[d.id], S.models[d.id].defaults); simulateDecision(d.id); }
+  refreshPlannedPeriods();
+}
+
+function plannedCtx() {
+  return { list: S.expenses, get, put, setStatus, setSub, setTitle: t => { $('#page-title').textContent = t; }, actions: $('#page-actions'), panel,
+    today: todayStr(), daily: S.daily, transactions: S.transactions, assumptions: S.assumptions,
+    rewards: S.rewardsDoc && ((S.rewardsDoc.programs || []).length || (S.rewardsDoc.credits || []).length) ? { doc: S.rewardsDoc, rows: S.rewardsRows, accounts: (S.accounts && S.accounts.accounts) || [] } : null,
+    categories: CATS().concat([...new Set((S.daily || []).map(r => r.key).filter(k => /^events\//.test(k)))].sort().map(k => [k, `${k.slice(7)} (event)`])),
+    afterSave: async () => {
+      ownWrites.set('plans/events', Date.now()); ownWrites.set('expenses', Date.now());
+      try {
+        const [list, ev] = await Promise.all([get('expenses'), get('plans/events')]);
+        S.expenses = Array.isArray(list) ? list : S.expenses;
+        if (ev && ev.plan) { S.eventsDoc = ev; resyncEvents(); }
+      } catch (e) {  }
+    } };
+}
+
+const flowModelOrNull = id => { try { return PS.flowModel(S, id); } catch (e) { return null; } };
+function flowCtx(id, d, tab) {
+  return {
+      setTitle: html => { $('#page-title').innerHTML = html; },
+      id, d, tab: tab || 'overview', model: PS.flowModel(S, id), rerun: plan => PS.flowModel(S, id, plan), defaults: S.models[id].defaults, styles: S.models[id].styles,
+      doc: S.planDocs[id], plan: S.plans[id], today: todayStr(), panel, put, setStatus, setSub, actions: $('#page-actions'),
+      expenses: S.expenses, taxEstimated: (() => { const r = S.taxYear ? taxResult(S.taxYear) : null; return r ? { year: S.taxYear, inputs: r.estimatedInputs || [] } : null; })(),
+      merged: user => mergeDeep(JSON.parse(JSON.stringify(S.models[id].defaults)), user || {}),
+      saved: () => { S.plans[id] = mergeDeep(JSON.parse(JSON.stringify(S.models[id].defaults)), S.planDocs[id].plan || {}); },
+      decide: async key => {
+        setStatus('saving');
+        try {
+          const r = await fetch(`/api/simulations/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ meta: { decided: key }, today: todayStr() }) });
+          if (!r.ok) throw new Error(String(r.status));
+          ownWrites.set('decisions', Date.now());
+          await loadAll(); setStatus('saved'); route();
+        } catch (e) { setStatus('error'); }
+      },
+  };
+}
+const addParam = new URLSearchParams(location.search).get('add');
+if (addParam) { S.capture = addParam; try { history.replaceState(null, '', location.pathname + '#capture'); } catch (e) {  } }
+
+let taxSyncing = false;
+async function syncTaxEvents() {
+  const year = S.taxYear;
+  if (year && S.tax[year].bankChanged) {
+    S.tax[year].bankChanged = false;
+    try { await put(`taxes/${year}/inputs`, S.tax[year].inputs); await put(`taxes/${year}/estimate`, taxResult(year)); } catch (e) {  }
+  }
+  const r = year ? taxResult(year) : null;
+  if (!r || taxSyncing || ledgerSync(r).every(x => x.inSync)) return;
+  taxSyncing = true;
+  try { await applyTaxToPlan(r, true); } finally { taxSyncing = false; }
+}
+async function applyTaxToPlan(result, quiet) {
+  if (!quiet) setStatus('saving');
+  try {
+    const doc = await get('plans/events');
+    const base = doc.savedAt;
+    doc.plan = doc.plan || { events: [] };
+    T.applyLedgerEvents(doc.plan, result, { applies: 'all', source: `taxes/${S.taxYear}` });
+    doc.savedAt = new Date().toISOString();
+    await put('plans/events', doc, base ? { 'if-match': base } : {});
+    await loadAll();
+    if (!quiet) setStatus('saved', 'Plan updated.');
+    route();
+  } catch (e) { if (!quiet) setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
+}
+
+boot().catch(err => { setStatus('error', 'Couldn’t load your data'); $('#view').innerHTML = `<section class="card" aria-label="Something went wrong"><div class="empty"><b>Something went wrong</b><span>${esc(err.message)}</span></div></section>`; });
+})();

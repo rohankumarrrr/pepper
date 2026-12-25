@@ -1,0 +1,33 @@
+.cap-lead { margin: 0; }
+.cap-bm { margin: 14px 0 0; }
+.cap-bm .btn { cursor: grab; }
+.cap-steps { margin: 0; padding-left: 20px; display: flex; flex-direction: column; gap: 10px; max-width: none; }
+.cap-steps b { color: var(--ink-hi); font-weight: 600; }
+.cap-code { display: flex; align-items: flex-start; gap: 8px; margin-top: 8px; padding: 8px 8px 8px 12px; border-radius: var(--r-ctl); background: var(--field); box-shadow: inset 0 0 0 1px var(--field-edge); }
+.cap-code code { flex: 1; min-width: 0; max-height: 72px; overflow: auto; font: 12px/16px ui-monospace, SFMono-Regular, Menlo, monospace; color: var(--ink-2); word-break: break-all; }
+.cap-prod { display: flex; gap: 16px; align-items: flex-start; min-width: 0; }
+.cap-img { flex: none; width: 112px; height: 112px; border-radius: var(--r-ctl); background: var(--ink-hi); display: flex; align-items: center; justify-content: center; overflow: hidden; }
+.cap-img img { max-width: 100%; max-height: 100%; object-fit: contain; }
+.cap-fields { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 12px; }
+.cap-fld { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
+.cap-fld .field, .cap-fld .drop, .cap-fld .drop select { width: 100%; }
+.cap-plan .dv, .cap-new .dv { display: flex; transform: rotate(90deg); }
+.cap-two { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
+.cap-parts { margin: 16px 0 4px; }
+.cap-list { display: flex; flex-direction: column; }
+.cap-item { cursor: pointer; padding: 6px 0; align-items: flex-start; }
+.cap-item input[type="radio"] { margin: 3px 0 0; accent-color: var(--acc); flex: none; }
+.cap-item .name, .cap-item .sub { display: block; }
+.cap-new { display: flex; gap: 8px; margin-top: 6px; min-width: 0; }
+.cap-new .field { flex: 1; min-width: 0; }
+.cap-pick { display: flex; align-items: flex-start; gap: 10px; margin-top: 12px; padding-top: 12px; border-top: 1px solid var(--card-edge); font-size: 14px; line-height: 20px; color: var(--ink); cursor: pointer; }
+.cap-pick input { margin: 3px 0 0; accent-color: var(--acc); }
+.cap-pick .sub { display: block; }
+.cap-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-top: 16px; }
+.cap-said { margin-top: 8px; }
+.cap-said b { color: var(--ink-hi); }
+@media (max-width: 900px) {
+  .cap-prod { flex-direction: column; }
+  .cap-img { width: 100%; height: 180px; }
+  .cap-two { grid-template-columns: minmax(0, 1fr); }
+}
