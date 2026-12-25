@@ -49,6 +49,8 @@ A mistake that happened twice gets a check that fails on it, at the highest leve
 | A card in credit is never shown or counted as money owed, and never hides what another card owes | `tests/card-in-credit.test.js`. `Overview.cardsView` owns what each card owes and its credit |
 | An overdue bill keeps its later dates everywhere it's listed, and its missed day is listed once | `tests/overdue-bills.test.js`. `Overview.upcoming` owns the list |
 | A savings account SimpleFIN can't read keeps its last balance, an older balance never replaces a newer one, and an account it no longer lists says why it stopped counting | `tests/simplefin.test.js` |
+| Each account's latest balance costs a few rows read, however long the history, and every store gives the same one | `tests/latest-balances.test.js` counts the rows Cloudflare's own D1 reads. `seriesQuery`'s `latest` in `api/stores/d1.js` walks back from the newest day |
+| Typing in the ⌘K menu works no model out again, and an alert in the open menu still changes at the next letter once its data has | `tests/menu.test.js`. `pageCtx` in `app/hub.js` keeps the alerts and their cash-flow run only while everything in `S` is the same |
 | A job is taxed, priced and named where it is, and its sign-on is withheld at that state's rate | `tests/another-city.test.js`, `tests/cashflow.test.js` |
 | A tax rule that doesn't cover someone says so instead of guessing | `tests/tax-states.test.js` |
 | A new Pepper with no data draws every page and says what to do next | `tests/pages-setup.test.js`, `tests/onboarding.test.js` and `tests/browser/first-run.mjs` |

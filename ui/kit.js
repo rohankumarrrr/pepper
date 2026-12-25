@@ -1132,7 +1132,7 @@ const palette = (() => {
     close(); it.run();
   };
   const open = q => { if (!el) build(); items = gather(); search = source ? source() : null; input.placeholder = search ? 'Search, or go to a page' : 'Where to, or what to do'; input.value = q || ''; sel = 0; render(); el.hidden = false; input.focus(); };
-  const close = () => { if (el) el.hidden = true; if (input && document.activeElement === input) input.blur(); };
+  const close = () => { if (el) el.hidden = true; search = null; shown = []; if (input && document.activeElement === input) input.blur(); };
   const isOpen = () => !!el && !el.hidden;
   if (!EMBED) keys.bind('mod+k', () => { if (isOpen()) close(); else open(); return true; });
   const when = { enabled: isOpen, allowInInput: true };

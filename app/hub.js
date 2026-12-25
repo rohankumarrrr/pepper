@@ -490,13 +490,22 @@ async function readWaiting() {
 }
 function pageCtx(arg, sub) {
   let bs;
-  const summary = () => (bs === undefined ? (bs = window.BudgetPage ? window.BudgetPage.summary(budgetCtx()) : null) : bs);
+  const kept = new Map();
+  const whileUnchanged = (name, work) => {
+    const from = Object.values(S), was = kept.get(name);
+    if (was && from.every((v, k) => v === was.from[k])) return was.answer;
+    const answer = work();
+    kept.set(name, { from, answer });
+    return answer;
+  };
+  const flowModel = id => whileUnchanged(`flow:${id}`, () => flowModelOrNull(id));
+  const summary = () => (bs === undefined ? (bs = window.BudgetPage ? window.BudgetPage.summary(Object.assign(budgetCtx(), { bankRun: () => PS.bankRun(S, flowModel) })) : null) : bs);
   return {
     S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, categories: CATS(), labels: Object.fromEntries(CATS()),
     summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
     netWorth: netWorthNow, nwPoints,
     syncTaxEvents, editTax, saveTax,
-    alerts: () => PS.alerts(S, { A: summary() && summary().A, pullError: S.pullError, taxResult, flowModel: flowModelOrNull, rewards: rewardsNow }),
+    alerts: () => whileUnchanged('alerts', () => PS.alerts(S, { A: summary() && summary().A, pullError: S.pullError, taxResult, flowModel, rewards: rewardsNow })),
     alertAction: async (act, id) => {
       if (act.startsWith('go:')) { location.hash = act.slice(3); return; }
       if (act.startsWith('retry:') && window.ConnectionsCard) {

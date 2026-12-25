@@ -3,6 +3,7 @@ const Ex = require('../core/expenses.js');
 const Ev = require('../core/events.js');
 const Tax = require('../core/tax.js');
 const { saveIfAsRead } = require('./stores/together.js');
+const { queryRows } = require('./stores/query.js');
 
 const DAY = 864e5, NUM = new Map(), STR = new Map(), DIM = new Map();
 const dnum = s => { let v = NUM.get(s); if (v === undefined) NUM.set(s, (v = Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY)); return v; };
@@ -630,7 +631,7 @@ class DemoStore {
   }
   async deleteDoc(key) { await this.table.remove(key); }
   async series(name) { return [].concat(...(await this.table.all()).filter(r => r.key.startsWith(`series/${name}/`)).map(r => parse(r.body, []))); }
-  async seriesQuery(name, q) { const rows = await this.series(name); return { rows: rows.slice(0, Math.min(+((q || {}).limit) || 500, 1000)), total: rows.length, sum: 0 }; }
+  async seriesQuery(name, q) { return queryRows(name, await this.series(name), q); }
   async docKeys() { return (await this.table.all()).map(r => r.key).filter(isDoc); }
   async getDocs(keys, prefix) {
     return Object.fromEntries((await this.table.all()).filter(r => isDoc(r.key) && (keys ? keys.includes(r.key) : prefix ? r.key.startsWith(prefix) : true)).map(r => [r.key, r.body]));

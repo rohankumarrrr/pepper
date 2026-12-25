@@ -133,7 +133,9 @@ function tripKeysOfCredits({ programs, rows, expenses }) {
   for (const p of programs || []) {
     const mine = rowsOf(p, rows), covers = bought.filter(c => c.from === p.id);
     for (const r of mine) {
-      const hits = covers.filter(c => paidFor(r, c)), keys = new Set(hits.map(c => c.key)), rivals = mine.filter(z => hits.some(c => paidFor(z, c)));
+      const hits = covers.filter(c => paidFor(r, c));
+      if (!hits.length) continue;
+      const keys = new Set(hits.map(c => c.key)), rivals = mine.filter(z => hits.some(c => paidFor(z, c)));
       if (keys.size === 1 && hits[0].key && rivals.length <= hits.length) out[r.id] = hits[0].key;
     }
   }

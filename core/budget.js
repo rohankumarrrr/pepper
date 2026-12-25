@@ -93,7 +93,8 @@ function planSpending(x, ctx) {
   const all = planLines(ctx.events, ctx.path).reserves, at = all.findIndex(r => r.expense === x.id);
   const mine = Object.assign({ purchases: [] }, all[at] || { id: 'plan:' + x.id, expense: x.id }, { match: from ? (x.match || []).slice() : [], from, to });
   const P = Object.assign({}, EVER, { reserves: at < 0 ? all.concat([mine]) : all.map((r, k) => (k === at ? mine : r)) }), line = 'reserve:' + mine.id;
-  const onLine = r => !!r.key && lineOf(r, P) === line;
+  const itsKeys = new Set([line].concat(P.reserves.filter(r => r.id === mine.id).flatMap(r => (r.match || []).concat((r.payback || {}).into))));
+  const onLine = r => !!r.key && (!!r.reserve || itsKeys.has(r.key)) && lineOf(r, P) === line;
   const rows = movePurchases(ctx.daily || [], P).filter(r => Math.abs(+r.amount) >= 0.005 && onLine(r));
   const moved = movedPurchases(P).filter(m => m.p.tx), into = new Set(moved.filter(m => m.r === mine).map(m => m.p.tx));
   const away = new Set(moved.filter(m => m.r !== mine && onLine(m.p)).map(m => m.p.tx));

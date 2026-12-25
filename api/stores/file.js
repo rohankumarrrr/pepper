@@ -1,6 +1,7 @@
 'use strict';
 const path = require('path');
 const { ID } = require('../keys.js');
+const { QUERY_FIELDS, queryRows } = require('./query.js');
 
 const FILES = {
   decisions: 'decisions/index.json',
@@ -28,14 +29,6 @@ const FILES = {
   'decision-template': 'decisions/_template/decision.json',
 };
 const SERIES_FILES = { daily: 'budgets/local/daily.csv', actuals: 'budgets/actuals.csv', balances: 'profile/balances.csv', netWorth: 'profile/net-worth.csv', transactions: 'budgets/local/transactions.json' };
-
-const QUERY_FIELDS = {
-  daily: { date: 'date', amount: 'amount', eq: ['category'], order: ['date', 'category'], field: { category: 'key' } },
-  actuals: { date: 'month', amount: 'actual', eq: ['category', 'complete'], order: ['month', 'category'], field: { category: 'cat' } },
-  balances: { date: 'date', amount: 'balance', eq: ['account', 'bucket', 'active'], order: ['date', 'account'], field: {} },
-  netWorth: { date: 'date', amount: 'net_worth', eq: [], order: ['date'], field: {} },
-  transactions: { date: 'date', amount: 'amount', eq: ['id', 'category', 'account', 'pending'], search: 'name', order: ['date', 'id'], field: { category: 'key' } },
-};
 
 function parseCSV(txt) {
   const lines = txt.split(/\r?\n/).filter(l => l.trim() && !l.startsWith('#'));
@@ -111,24 +104,7 @@ class FileStore {
     const text = this.fs.readFileSync(this.abs(rel), 'utf8');
     return rel.endsWith('.json') ? JSON.parse(text).rows || [] : parseCSV(text);
   }
-  async seriesQuery(name, q) {
-    const Q = QUERY_FIELDS[name];
-    if (!Q) return { rows: [], total: 0, sum: 0 };
-    q = q || {};
-    const f = c => Q.field[c] || c, needle = q.search ? String(q.search).toLowerCase() : null;
-    let rows = (await this.series(name)).filter(r => (!q.from || r[f(Q.date)] >= q.from) && (!q.to || r[f(Q.date)] <= q.to)
-      && Object.entries(q.eq || {}).every(([c, v]) => v == null || !Q.eq.includes(c) || (typeof v === 'boolean' ? !!r[f(c)] === v : String(r[f(c)]) === String(v)))
-      && (!needle || !Q.search || String(r[f(Q.search)] || '').toLowerCase().includes(needle)));
-    if (q.latest && Q.eq.includes(q.latest)) {
-      const top = {};
-      for (const r of rows) { const k = r[f(q.latest)]; if (!top[k] || r[f(Q.date)] > top[k]) top[k] = r[f(Q.date)]; }
-      rows = rows.filter(r => r[f(Q.date)] === top[r[f(q.latest)]]);
-    }
-    const by = Q.order.map(f), dir = q.order === 'asc' ? 1 : -1;
-    rows.sort((a, b) => { for (const k of by) { if (a[k] < b[k]) return -dir; if (a[k] > b[k]) return dir; } return 0; });
-    const limit = Math.max(1, Math.min(+q.limit || 500, 1000)), offset = Math.max(0, +q.offset || 0);
-    return { rows: rows.slice(offset, offset + limit), total: rows.length, sum: Math.round(rows.reduce((a, r) => a + (+r[f(Q.amount)] || 0), 0) * 100) / 100 };
-  }
+  async seriesQuery(name, q) { return queryRows(name, QUERY_FIELDS[name] ? await this.series(name) : [], q); }
   async getDocs(keys, prefix) {
     const out = {};
     for (const k of keys || (await this.docKeys()).filter(x => !prefix || x.startsWith(prefix))) { const d = await this.getDoc(k); if (d) out[k] = d.text; }

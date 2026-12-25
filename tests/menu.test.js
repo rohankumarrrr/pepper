@@ -6,8 +6,9 @@ const root = path.join(__dirname, '..');
 const Demo = require(path.join(root, 'api', 'demo.js'));
 
 const DAY = '2026-12-10';
-async function hubOn(day) {
+async function hubOn(day, change) {
   const B = Demo.build(day), docs = {};
+  if (change) change(B.docs);
   for (const [k, v] of Object.entries(B.docs)) docs[k] = typeof v === 'string' ? v : JSON.stringify(v);
   const R = await run(root, { seed: { docs, series: B.series }, now: Date.parse(`${day}T15:00:00`), quiet: true });
   await R.boot();
@@ -16,6 +17,12 @@ async function hubOn(day) {
   return { R, B, page, menu };
 }
 const text = html => String(html).replace(/<span class="c">([^<]*)<\/span>/g, '$1').replace(/<[^>]+>/g, ' ').replace(/&amp;/g, '&').replace(/&#39;/g, '\'').replace(/\s+/g, ' ');
+const typed = (R, q) => { R.type('.pal-q', q); return text(String(R.dom.getSel('.pal-list').innerHTML)); };
+function callsOf(api, name) {
+  const was = api[name], seen = { n: 0 };
+  api[name] = function (...a) { seen.n++; return was.apply(this, a); };
+  return seen;
+}
 const rowOf = (R, pred) => +[...String(R.dom.getSel('.pal-list').innerHTML).matchAll(/data-i="(\d+)"[^]*?class="pal-n">([^<]*)</g)].find(m => pred(m[2].replace(/&amp;/g, '&')))[1];
 const grab = (s, re, what) => { const m = re.exec(s); assert.ok(m, `${what} isn’t on its page`); return m; };
 
@@ -119,4 +126,54 @@ test('recent searches stay in this browser, and demo mode never shows the real o
   R.ctx.Kit.palette.pick(0);
   assert.deepStrictEqual(JSON.parse(R.ctx.localStorage.getItem('pepper-pal-recent')), ['your real bar'], 'demo searches never land in the real list');
   assert.deepStrictEqual(JSON.parse(R.ctx.localStorage.getItem('pepper-pal-recent:demo')), ['chipotle']);
+});
+
+test('typing in the menu runs one search a letter and no model again, on a plan that fits and on one that overspends', async () => {
+  const overspent = docs => {
+    const p = docs['budgets/periods'].plan.periods.find(x => x.start <= DAY && x.end >= DAY), { budgets } = p.plans[p.plans.length - 1];
+    p.cashGoal = null;
+    for (const k of Object.keys(budgets)) budgets[k] *= 25;
+  };
+  for (const change of [null, overspent]) {
+    const { R, menu } = await hubOn(DAY, change), runs = callsOf(R.ctx.Cashflow, 'compare'), searches = callsOf(R.ctx.Search, 'parse');
+    menu('');
+    assert.strictEqual(runs.n, 1, 'the alerts and the budget share one cash-flow run');
+    for (const word of ['to file', 'groceries']) for (let k = 1; k <= word.length; k++) {
+      const before = searches.n;
+      typed(R, word.slice(0, k));
+      assert.strictEqual(searches.n - before, 1, `“${word.slice(0, k)}”`);
+    }
+    assert.strictEqual(runs.n, 1, 'and typing runs it no more');
+  }
+});
+
+test('an open menu shows a changed alert at the next letter: a new day, a failed bank check, a saved plan, one put away elsewhere', async () => {
+  const { R, menu } = await hubOn(DAY), due = 'Chase Sapphire Preferred: $667.21 due Dec 19', home = R.ctx.Pages.home, { find } = home;
+  let ctx = null;
+  home.find = (c, Q) => { ctx = c; return find(c, Q); };
+  menu('');
+  assert.ok(typed(R, 'sapphire').includes(due) && typed(R, 'sapphire').includes('Due in 9 days'));
+  const opened = ctx;
+
+  R.setNow(Date.parse('2026-12-11T00:00:05'));
+  assert.ok(typed(R, 'sapphir').includes('Due in 8 days'), 'a new day');
+
+  R.H.S.pullError = 'First Bank is down.';
+  assert.ok(typed(R, 'refresh').includes('First Bank is down.'), 'a failed bank check');
+  R.H.S.pullError = null;
+  assert.ok(!typed(R, 'refres').includes('First Bank is down.'), 'and one that works again');
+
+  const book = () => /Montreal: book [^$]*by Dec 13/.test(typed(R, 'montreal'));
+  assert.ok(!book());
+  const trip = JSON.parse((await R.store.getDoc('expenses/montreal')).text);
+  trip.plan.items.find(x => x.id === 'flights').bookBy = '2026-12-13';
+  await R.store.putDoc('expenses/montreal', JSON.stringify(trip));
+  await ctx.plannedCtx().afterSave('montreal');
+  assert.ok(book(), 'a saved plan');
+
+  const { id } = opened.alerts().find(a => /Sapphire/.test(a.title));
+  await R.store.putDoc('profile/alerts', JSON.stringify({ dismissed: { [id]: '2026-12-11' } }));
+  await R.H.loadAll();
+  assert.ok(!typed(R, 'sapphire').includes(due), 'one put away elsewhere');
+  assert.strictEqual(ctx, opened, 'all in the menu that was open from the start');
 });

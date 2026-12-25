@@ -228,3 +228,14 @@ test('MCP: the rewards tool, a balance recorded, a credit added, a flight paid w
   assert.match((await T.call('dismiss_reminder', { id: 'statement-x' })).error, /Only a renewal/);
 });
 
+test('a points credit goes to the one trip it paid for, quickly, on a card with thousands of other charges', () => {
+  const cover = (key, date, covered, more) => Object.assign({ from: 'amex', bought: true, key, date, covered }, more);
+  const credit = (id, date, amount, card) => ({ id, date, card: card || 'gold', name: 'POINTS CREDIT', amount: -amount, cls: 'redemption' });
+  const charges = Array.from({ length: 10000 }, (_, i) => ({ id: `charge-${i}`, date: RW.addDays('2026-10-30', -(i % 650)), card: 'gold', name: 'Corner Shop', amount: 180, cls: 'other' }));
+  const covers = [cover('events/Porto', '2026-02-10', 180), cover('events/Bergen', '2026-04-14', 265.2), cover('events/Naples', '2026-04-16', 265.4), cover('events/Osaka', '2026-06-08', 95), cover('events/Lima', '2026-08-03', 430, { bought: false }), cover('events/Tunis', '2026-09-07', 85)];
+  const rows = charges.concat([credit('porto', '2026-02-12', 180.5), credit('bergen-or-naples', '2026-04-17', 265.3), credit('osaka-1', '2026-06-09', 95), credit('osaka-2', '2026-06-11', 95),
+    credit('lima', '2026-08-04', 430), credit('tunis-late', '2026-09-27', 85), credit('tunis-other-card', '2026-09-08', 85, 'freedom')]);
+  const start = performance.now(), keys = RW.tripKeysOfCredits({ programs: PROGRAMS, rows, expenses: [{ covers }] }), took = performance.now() - start;
+  assert.deepStrictEqual(keys, { porto: 'events/Porto' }, 'two trips, two credits, a trip not bought, a late credit and another card each place nothing');
+  assert.ok(took < 1000, `${Math.round(took)} ms: a charge that is no credit is compared with every other row on the card`);
+});

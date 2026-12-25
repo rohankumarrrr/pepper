@@ -170,6 +170,7 @@ window.__boot = () => boot();
       return fill(dom.getSel(sel || '#view').innerHTML, 0);
     },
     setNow(ms) { nowMs = ms; },
+    type(sel, text) { const e = dom.getSel(sel); e.value = text; e.emit('input', { target: e }); },
     async go(hash) { ctx.location.hash = hash; (heard.hashchange || []).forEach(f => f({ type: 'hashchange' })); await settle(); },
     async boot() { await ctx.__boot(); await settle(); },
     tick: async () => { for (const i of intervals.filter(x => x.ms === 60000)) i.f(); await settle(); },

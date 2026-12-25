@@ -92,18 +92,27 @@ class D1Store {
     const S = SERIES[name], Q = QUERY[name];
     if (!S || !Q) return { rows: [], total: 0, sum: 0 };
     q = q || {};
-    const where = [], args = [];
+    const where = [], args = [], latest = Q.eq.includes(q.latest) ? q.latest : null;
     const arg = v => { args.push(v); return `?${args.length}`; };
+    const cell = v => (typeof v === 'boolean' ? (v ? 1 : 0) : v), listed = v => `SELECT value FROM json_each(${arg(JSON.stringify([...new Set([].concat(v).map(cell))]))})`;
     if (q.from) where.push(`${Q.date} >= ${arg(q.from)}`);
     if (q.to) where.push(`${Q.date} <= ${arg(q.to)}`);
-    for (const [c, v] of Object.entries(q.eq || {})) if (Q.eq.includes(c) && v != null) where.push(`${c} = ${arg(typeof v === 'boolean' ? (v ? 1 : 0) : v)}`);
+    for (const [c, v] of Object.entries(q.eq || {})) if (Q.eq.includes(c) && v != null && c !== latest) where.push(Array.isArray(v) ? `${c} IN (${listed(v)})` : `${c} = ${arg(cell(v))}`);
     if (q.search && Q.search) where.push(`${Q.search} LIKE ${arg('%' + String(q.search).replace(/[\\%_]/g, m => '\\' + m) + '%')} ESCAPE '\\'`);
-    if (q.latest && Q.eq.includes(q.latest)) where.push(`${Q.date} = (SELECT MAX(${Q.date}) FROM ${S.table} AS t2 WHERE t2.${q.latest} = ${S.table}.${q.latest}${q.to ? ` AND t2.${Q.date} <= ${arg(q.to)}` : ''})`);
     const W = where.length ? ` WHERE ${where.join(' AND ')}` : '';
-    const tot = await this.db.prepare(`SELECT COUNT(*) AS n, SUM(${Q.amount}) AS s FROM ${S.table}${W}`).bind(...args).first();
     const limit = Math.max(1, Math.min(+q.limit || 500, 1000)), offset = Math.max(0, +q.offset || 0);
-    const dir = q.order === 'asc' ? 'ASC' : 'DESC';
-    const r = await this.db.prepare(`SELECT ${S.cols.join(', ')} FROM ${S.table}${W} ORDER BY ${S.order.split(', ').map(c => `${c} ${dir}`).join(', ')} LIMIT ${limit} OFFSET ${offset}`).bind(...args).all();
+    const dir = q.order === 'asc' ? 'ASC' : 'DESC', order = ` ORDER BY ${S.order.split(', ').map(c => `${c} ${dir}`).join(', ')}`;
+    if (latest) {
+      const upTo = q.to ? ` WHERE ${Q.date} <= ${arg(q.to)}` : '', named = (q.eq || {})[latest];
+      const walk = `WITH RECURSIVE walk(whose, day) AS (
+        SELECT value, (SELECT MAX(${Q.date}) FROM ${S.table}${upTo}) FROM (${named != null ? listed(named) : `SELECT DISTINCT ${latest} AS value FROM ${S.table}${upTo}`})
+        UNION ALL SELECT whose, (SELECT MAX(${Q.date}) FROM ${S.table} WHERE ${Q.date} < day) FROM walk
+        WHERE day IS NOT NULL AND NOT EXISTS (SELECT 1 FROM ${S.table} WHERE ${Q.date} = day AND ${latest} = whose))`;
+      const all = (await this.db.prepare(`${walk} SELECT ${S.cols.join(', ')} FROM walk CROSS JOIN ${S.table} ON ${Q.date} = day AND ${latest} = whose${W}${order}`).bind(...args).all()).results || [];
+      return { rows: all.slice(offset, offset + limit).map(S.out), total: all.length, sum: Math.round(all.reduce((a, r) => a + r[Q.amount], 0) * 100) / 100 };
+    }
+    const tot = await this.db.prepare(`SELECT COUNT(*) AS n, SUM(${Q.amount}) AS s FROM ${S.table}${W}`).bind(...args).first();
+    const r = await this.db.prepare(`SELECT ${S.cols.join(', ')} FROM ${S.table}${W}${order} LIMIT ${limit} OFFSET ${offset}`).bind(...args).all();
     return { rows: (r.results || []).map(S.out), total: (tot && tot.n) || 0, sum: Math.round(((tot && tot.s) || 0) * 100) / 100 };
   }
   async getDocs(keys, prefix) {

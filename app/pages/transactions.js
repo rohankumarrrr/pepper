@@ -218,19 +218,19 @@ const show = (ctx, q, hash, which) => { Object.assign(V, { q, show: which || 'al
 const models = new WeakMap();
 const NOT_SPENDING = new Set(['ignore', 'income']);
 
+const toFile = (ctx, M) => (M.ask.length ? [{ group: 'Actions', rank: 0, text: 'To file', sub: `${M.ask.length} waiting for you`, icon: { key: 'other', glyph: 'tag' }, run: () => show(ctx, '', '#transactions', 'file') }] : []);
 function idle(ctx, M) {
-  const month = ctx.today.slice(0, 7), names = new Map(), s = ctx.summary(), fixed = new Set(s ? s.A.lines.filter(l => l.billsTotal >= 0.005).map(l => l.key) : []);
-  for (const r of M.rows) if (r.date.slice(0, 7) === month && r.amount > 0 && !NOT_SPENDING.has(r.key) && !fixed.has(r.key) && !names.has(r.name)) names.set(r.name, r);
-  const top = [...names.values()].map(r => { const q = `${r.name} this month`; return { r, q, S: SR.summary(found(ctx, M, SR.parse(q, ctx.today))) }; }).sort((a, b) => b.S.total - a.S.total).slice(0, 5);
-  const file = M.ask.length ? [{ group: 'Actions', rank: 0, text: 'To file', sub: `${M.ask.length} waiting for you`, icon: { key: 'other', glyph: 'tag' }, run: () => show(ctx, '', '#transactions', 'file') }] : [];
-  return file.concat(top.map(({ r, q, S }) => ({ group: 'Top this month', rank: 1, text: r.name, sub: tally(ctx, S), amt: totalOf(S.total), icon: { key: r.key, logo: r.logo }, run: () => show(ctx, q, '#transactions') })));
+  const month = ctx.today.slice(0, 7), thisMonth = { rows: M.rows.filter(r => r.date.slice(0, 7) === month) }, names = new Map(), s = ctx.summary(), fixed = new Set(s ? s.A.lines.filter(l => l.billsTotal >= 0.005).map(l => l.key) : []);
+  for (const r of thisMonth.rows) if (r.amount > 0 && !NOT_SPENDING.has(r.key) && !fixed.has(r.key) && !names.has(r.name)) names.set(r.name, r);
+  const top = [...names.values()].map(r => { const q = `${r.name} this month`; return { r, q, S: SR.summary(found(ctx, thisMonth, SR.parse(q, ctx.today))) }; }).sort((a, b) => b.S.total - a.S.total).slice(0, 5);
+  return toFile(ctx, M).concat(top.map(({ r, q, S }) => ({ group: 'Top this month', rank: 1, text: r.name, sub: tally(ctx, S), amt: totalOf(S.total), icon: { key: r.key, logo: r.logo }, run: () => show(ctx, q, '#transactions') })));
 }
 
 function find(ctx, Q) {
   if (!models.has(ctx)) models.set(ctx, model(ctx));
   const M = models.get(ctx);
   if (!Q.text) return idle(ctx, M);
-  const file = M.ask.length && SR.named(Q, 'to file transactions') ? idle(ctx, M).filter(it => it.group === 'Actions') : [];
+  const file = SR.named(Q, 'to file transactions') ? toFile(ctx, M) : [];
   if (Q.text.length < 2 || !SR.active(Q)) return file;
   const list = found(ctx, M, Q);
   if (!list.length) return file;

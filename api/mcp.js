@@ -99,7 +99,7 @@ const TOOLS = [
     inputSchema: { type: 'object', properties: {} },
     async run(c) {
       const D = await c.docs(['profile/accounts', 'imports/banks', 'budgets/history']), accts = (D['profile/accounts'] || {}).accounts || [], li = D['imports/banks'] || {};
-      const latest = (await c.store.seriesQuery('balances', { latest: 'account', limit: 200 })).rows;
+      const latest = (await c.store.seriesQuery('balances', { latest: 'account', eq: { account: accts.map(a => a.id) }, limit: 200 })).rows;
       const nw = (await c.store.seriesQuery('netWorth', { limit: 20 })).rows.reverse();
       const bal = Object.fromEntries(latest.map(r => [r.account, r]));
       const sb = FC.startBalances({ accounts: accts, balances: latest, lastImport: li });
