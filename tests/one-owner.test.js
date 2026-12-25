@@ -40,6 +40,9 @@ const OWNED = [
   { what: 'which payments count toward a planned event', owner: 'core/events.js', use: 'Events.claimedPayments (each payment goes to one event), or the event’s early (what was paid before it’s due, and whether that’s all of it)', pattern: /Seen\((?:EV|Ev)\.claimKey\(\w+\)|claimKey\(\w+\)\s*===\s*\w+\.key/ },
   { what: 'an amount typed for an event, and the mark that says it was typed', owner: 'core/events.js', use: 'Events.typeAmount', pattern: /\be\.(?:kind|amount) = / },
   { what: 'the days an event’s money can move on', owner: 'core/events.js', use: 'Events.windowOf (from, to)', pattern: /\be\.(?:from|to) \|\| / },
+  { what: 'what a future reserve has already spent in earlier periods', owner: 'core/budget.js', use: 'Budget.spentBeforeOf', pattern: /function tripLedger\b|r\.countFrom && rowsFrom\(/ },
+  { what: 'a trip’s filing key (events/<trip name>)', owner: 'core/events.js', use: 'Events.tripKey', pattern: /Planned in Pepper \(trip\):|kind === 'trip'[^;]*claimKey\(/ },
+  { what: 'which planned expense owns a transaction row', owner: 'core/budget.js', use: 'Budget.expenseForRow', pattern: /\(x\.txs \|\| \[\]\)\.includes\(/ },
 ];
 const source = () => execFileSync('git', ['ls-files', '-co', '--exclude-standard', '--', '*.js', '*.mjs', '*.html'], { cwd: root, encoding: 'utf8' }).split('\n')
   .filter(f => f && fs.existsSync(path.join(root, f)) && !/^tests\//.test(f));

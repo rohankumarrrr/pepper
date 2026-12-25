@@ -256,6 +256,7 @@ function waterfall(M) {
   else steps.push({ op: '−', label: `Cash goal for ${end}`, ex: `What ${isMonth(p) ? U.monthName(p.start) : 'this period'} has to leave in the bank`, v: -A.goal, kind: 'out' });
   if (!A.goalless && st !== 'ahead' && A.now.kept) steps.push({ op: '−', label: 'From your brokerage sale', ex: 'Kept out of what you have to spend', v: -A.now.kept, kind: 'out' });
   if (res >= 0.005) steps.push({ op: '−', label: 'Reserved', ex: 'Big expenses set aside this period', v: -res, kind: 'out' });
+  else if (res <= -0.005) steps.push({ op: '+', label: 'Paid back from earlier', ex: 'Money coming back from expenses already fronted', v: -res, kind: 'in' });
   const total = A.goalless ? A.endCash : st === 'ahead' ? A.pot : A.now.replanPot;
   let run = 0;
   const peak = Math.max(1, ...steps.map(s => (run += s.v)), steps[0].v);
@@ -289,7 +290,7 @@ function receipt(M) {
     return rl('Cash at the start', A.opening.cash)
       + (A.onTheWayAtStart ? rl('Money on its way', A.onTheWayAtStart) + A.incoming.filter(x => x.dueAtStart).map(x => rs(esc(x.label), x.dueAtStart)).join('') : '')
       + (A.goalless ? rl('Spending plan', -A.pot) : rl(`Cash goal for ${U.dateYear(end)}`, -A.goal))
-      + rl('Big expenses reserved', -A.reservedAtStart) + A.reserves.map(r => rs(esc(r.label), r.reserved)).join('')
+      + rl(A.reservedAtStart < -0.005 ? 'Paid back from earlier' : 'Big expenses reserved', -A.reservedAtStart) + A.reserves.map(r => rs(esc(r.label), r.reserved)).join('')
       + (A.goalless ? rl(`Cash on ${U.dateYear(end)}`, A.endCash, 'tot') : rl('To spend', A.pot, 'tot'))
       + rs(`Assigned to categories${Math.abs(Tt.unallocated) >= 1 ? `, ${cents(Math.abs(Tt.unallocated))} ${Tt.unallocated > 0 ? 'buffer' : 'over'}` : ''}`, alloc);
   }
@@ -346,7 +347,7 @@ function reserved(M) {
     const lead = r.invest ? `<span class="circ" style="--h:var(--acc-ink)">${U.icon('chart')}</span>` : r.expense ? U.circ('trip', 'plane', true) : `<span class="circ" style="--h:var(--acc-ink)">${U.icon('calendar')}</span>`;
     const sub = r.invest ? `${r.moved ? 'Moved' : 'Moves'} ${U.dateLabel(r.date)} · a planned buy`
       : r.closed ? `closed ${U.dateLabel(r.closesOn)}${r.released >= 1 ? `, ${whole(r.released)} back` : ''}`
-      : `${r.date ? `${U.dateLabel(r.date)} · ` : ''}${r.part && r.reserved < 0 ? 'paid back to you' : r.paidBefore && r.reserved < 0.5 ? 'paid early' : `${whole(r.spent)} spent of ${whole(r.reserved)}`}`;
+      : `${r.date ? `${U.dateLabel(r.date)} · ` : ''}${r.part && r.reserved < 0 ? 'paid back to you' : (r.paidBefore || r.spentBefore > 0.5) && r.reserved < 0.5 ? 'paid early' : r.reserved < -0.005 ? 'paid back early' : `${whole(r.spent)} spent of ${whole(r.reserved)}`}`;
     return U.row({ button: `data-res="${k}"`, lead, name: esc(r.label), sub, amt: cents(r.left), tone: r.over ? 'bad' : '' });
   });
   return U.card({ title: 'Reserved', cls: 'b-res', more: ['Reserve for a plan', '#plans'] },
@@ -479,7 +480,8 @@ const PANELS = {
   res(M, o, bc) {
     const { A, p } = M, r = A.reserves[o.key];
     if (!r) return null;
-    const kv = [['Left', cents(r.left)], ...(r.invest ? [] : [['Spent since', `${cents(r.spent)}${(r.match || []).length ? ` · ${esc(r.match.map(m => m.replace('events/', '')).join(', '))}` : ''}`]]), ...(r.closesOn && !r.invest ? [[r.closed ? 'Closed' : 'Closes', U.dateLabel(r.closesOn)]] : []),
+    const tags = (r.match || []).concat(r.ownKey && !(r.match || []).includes(r.ownKey) ? [r.ownKey] : []);
+    const kv = [['Left', cents(r.left)], ...(r.invest ? [] : [['Spent since', `${cents(r.spent)}${tags.length ? ` · ${esc(tags.map(m => m.replace('events/', '')).join(', '))}` : ''}`]]), ...(r.closesOn && !r.invest ? [[r.closed ? 'Closed' : 'Closes', U.dateLabel(r.closesOn)]] : []),
       ...(r.reimbursed && +r.reimbursed.amount >= 0.5 ? [['Back in your pay', cents(+r.reimbursed.amount)]] : []), ...(r.owes ? [['Their share', `${cents(r.owed)} still owed`]] : [])];
     const info = kv.map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v amt">${v}</span></div>`).join('');
     if (r.expense) return { title: r.label, html: `<div class="kv"><span class="k">In this period</span><span class="v amt">${cents(+r.total || 0)}</span></div>${info}<a class="btn out sm" href="#plans/${encodeURIComponent(r.expense)}">Open the plan</a>` };
@@ -553,7 +555,7 @@ function setup(el, ctx, bc) {
   const pot = N.opening != null ? N.opening + N.incoming - N.reserved - V.goal : null;
   const sums = (N.opening != null ? kvr(`Cash on ${U.dateLabel(S0.start)}`, money0(N.opening)) : '')
     + (N.incoming ? kvr('Money coming in', U.signed(Math.round(N.incoming), 0)) : '')
-    + (N.reserved - N.invested >= 0.5 ? kvr('Big expenses', money0(-(N.reserved - N.invested))) : '')
+    + (N.reserved - N.invested >= 0.5 ? kvr('Big expenses', money0(-(N.reserved - N.invested))) : N.reserved - N.invested <= -0.5 ? kvr('Paid back from earlier', U.signed(Math.round(-(N.reserved - N.invested)), 0)) : '')
     + (N.invested >= 0.5 ? kvr('Moved to investments', money0(-N.invested)) : '')
     + (S0.kind === 'goal' ? kvr('Cash goal', money0(-V.goal)) + (pot != null ? kvr('To spend', money0(pot), 'b-kvt') + kvr('Budgets below', `${money0(N.budgetTotal)}${Math.abs(pot - N.budgetTotal) >= 1 ? `, ${money0(Math.abs(pot - N.budgetTotal))} ${pot > N.budgetTotal ? 'buffer' : 'over'}` : ''}`) : kvr('Budgets below', money0(N.budgetTotal)))
       : kvr('Budgets below', money0(-N.budgetTotal)) + (N.opening != null ? kvr(`Cash on ${U.dateLabel(V.after)}`, money0(N.opening + N.incoming - N.reserved - N.budgetTotal), 'b-kvt') : ''))

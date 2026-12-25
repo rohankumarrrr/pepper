@@ -33,7 +33,7 @@ function startBalances(ctx) {
   return { b, pendingAdj, asOf };
 }
 
-const analyzeIn = (ctx, p, path) => B.analyze(p, Object.assign({}, ctx, { rows: ctx.rows || ctx.daily || [], accounts: accountsOf(ctx), coverage: (ctx.lastImport && ctx.lastImport.coverage) || ctx.coverage || {}, events: ctx.events || [], path }));
+const analyzeIn = (ctx, p, path, periods) => B.analyze(p, Object.assign({}, ctx, { rows: ctx.rows || ctx.daily || [], accounts: accountsOf(ctx), coverage: (ctx.lastImport && ctx.lastImport.coverage) || ctx.coverage || {}, events: ctx.events || [], path, periods: periods || ctx.periods || ((ctx.doc && ctx.doc.plan) || {}).periods }));
 
 function run(ctx, opt) {
   const today = ctx.today, until = opt.until, path = ctx.path || {};
@@ -69,7 +69,7 @@ function run(ctx, opt) {
   const P0 = periodOn(periods, today);
   let A0 = null, transit = 0;
   if (P0) {
-    A0 = analyzeIn(ctx, P0, path);
+    A0 = analyzeIn(ctx, P0, path, periods);
     if (A0.now.cash.ledger != null) { transit = r2(A0.now.cash.ledger - A0.now.cash.fromBalances); if (transit) { bal.cash = r2(bal.cash + transit); start = snap(bal); } }
     const after = A0.after, first = A0.through ? B.addDays(A0.through, 1) : P0.start;
     const due = [].concat(...A0.lines.map(l => (l.bills || []).filter(b => b.date >= first)));
@@ -82,6 +82,10 @@ function run(ctx, opt) {
     for (const x of A0.incoming) if (x.kind !== 'interest') item(x.date || today, x.label, B.stillToCome(x), 'incoming', x.id);
     covered.push({ id: P0.id, label: P0.label, from: today, to: P0.end });
   }
+  const cov = (ctx.lastImport && ctx.lastImport.coverage) || ctx.coverage || {}, rows = ctx.rows || ctx.daily || [];
+  const rawThrough = cov.transactionsThrough || today;
+  const through = A0 && A0.now.cash.ledger != null && rawThrough > P0.end ? P0.end : rawThrough;
+  const tripState = new Map();
   for (const P of periods) {
     if (P.start <= today || P.start >= until) continue;
     const R = B.resolvePeriod(P, events, path, today);
@@ -95,9 +99,21 @@ function run(ctx, opt) {
     for (let k = 0; k < n; k++) addSpend(B.addDays(from, k), rest / n, restBy);
     for (const r of R.reserves || []) {
       if (countedBefore(r)) continue;
+      const bctx = { daily: rows, transactions: ctx.transactions, events, path, periods, today, through };
+      if (r.ownKey) {
+        if (!tripState.has(r.id)) tripState.set(r.id, B.tripForecastState(events.find(x => x && x.id === r.id) || r, bctx));
+        const slices = [...tripState.get(r.id).values()].filter(st => st.date >= P.start && st.date <= P.end);
+        if (slices.length && slices.some(st => st.used)) {
+          const grossLeft = r2(slices.reduce((a, st) => a + st.grossLeft, 0)), owed = r2(slices.reduce((a, st) => a + st.owed, 0));
+          if (grossLeft >= 0.005) reserveItem(r, r.date || P.end, grossLeft);
+          if (owed >= 0.005) item(r.payback.by || P.end, paybackLabel(r), owed, 'incoming', r.id + ':payback');
+          continue;
+        }
+      }
       const back = r.payback ? Math.max(0, +r.payback.amount || 0) : 0;
-      reserveItem(r, r.date || P.end, B.setAside(r) + back);
-      if (back) item(r.payback.by || P.end, paybackLabel(r), back, 'incoming', r.id + ':payback');
+      const before = B.spentBeforeOf(r, R, bctx), owed = Math.max(0, r2(back - B.paidBackBeforeOf(r, R, bctx)));
+      reserveItem(r, r.date || P.end, B.setAside(r, before != null ? before : +r.spentBefore || 0) + owed);
+      if (owed) item(r.payback.by || P.end, paybackLabel(r), owed, 'incoming', r.id + ':payback');
     }
     for (const x of R.incoming || []) item(x.date || P.start, x.label, B.stillToCome(x), 'incoming', x.id);
     covered.push({ id: P.id, label: P.label, from: P.start, to: P.end });
@@ -114,6 +130,17 @@ function run(ctx, opt) {
       addSpend(d, gapDay, gapBy);
       for (const e of Ev.between(events, d, d, path, today)) {
         if (countedBefore(e)) continue;
+        const own = Ev.tripKey(e);
+        if (own) {
+          const pid = e.parent || e.id;
+          if (!tripState.has(pid)) tripState.set(pid, B.tripForecastState(events.find(x => x && x.id === pid) || e, { daily: rows, transactions: ctx.transactions, events, path, periods, today, through }));
+          const st = tripState.get(pid).get(e.id);
+          if (st) {
+            item(d, e.label, -st.grossLeft, 'event', e.id);
+            if (st.owed) item(e.payback.by || d, paybackLabel(e), st.owed, 'incoming', e.id + ':payback');
+            continue;
+          }
+        }
         const back = e.payback ? Math.max(0, +e.payback.amount || 0) : 0;
         item(d, e.label, +e.amount - back, 'event', e.id);
         if (back) item(e.payback.by || d, paybackLabel(e), back, 'incoming', e.id + ':payback');

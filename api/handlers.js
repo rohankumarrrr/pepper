@@ -126,7 +126,7 @@ function expensesOf(docs) {
     const txs = [...new Set(S.items.filter(it => it.stage === 'bought' && it.paid.tx).map(it => it.paid.tx))];
     list.push(Object.assign({ id: k.slice('expenses/'.length), name: x.name, kind: x.kind, icon: x.icon || null, start: x.start || null, end: x.end || null, when: Ex.whenOf(x), archived: !!x.archived,
       expected: S.expected, firm: S.firm, bought: S.bought, remaining: S.remaining, cap: S.cap, over: S.over, match: x.match || [], matchFrom: x.matchFrom || x.start || null, next,
-      parts: S.items.map(it => ({ id: it.id, name: it.name, column: it.column, amount: it.amount })) }, happens.length ? { happens } : {}, S.fund ? { fund: S.fund } : {},
+      parts: S.items.map(it => ({ id: it.id, name: it.name, column: it.column, amount: it.amount })) }, typeof x.archived === 'string' ? { archivedOn: x.archived } : {}, happens.length ? { happens } : {}, S.fund ? { fund: S.fund } : {},
       covers.length ? { covers } : {}, flights.length ? { flights } : {}, txs.length ? { txs } : {}));
   }
   return list.sort((a, b) => ((a.when || '9') < (b.when || '9') ? -1 : 1));

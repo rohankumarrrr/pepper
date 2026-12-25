@@ -164,8 +164,21 @@ function withShared(S, d, plan, defaults) {
   return plan;
 }
 function markEnvelopes(expenses, events) {
-  const kinds = new Map(expenses.map(x => [x.id, x.kind]));
-  for (const e of events) if (kinds.has(e.expense)) { if (kinds.get(e.expense) === 'envelope') e.envelope = true; else delete e.envelope; }
+  const byId = new Map(expenses.map(x => [x.id, x]));
+  for (const e of events) if (byId.has(e.expense)) {
+    const x = byId.get(e.expense);
+    if (x.kind === 'envelope') e.envelope = true; else delete e.envelope;
+    if (x.kind !== 'envelope' && x.archived) {
+      const lastPay = (e.payments || []).map(p => p.date).sort().pop() || null;
+      const arch = typeof x.archived === 'string' ? x.archived : x.archivedOn || lastPay;
+      if (arch) {
+        const end = lastPay || arch;
+        if (e.date && e.date > arch) e.date = end;
+        if ((e.to && e.to > arch) || ((e.match || []).length && e.from && !e.to)) e.to = arch;
+      }
+    }
+    if (x.kind === 'trip' && (!x.archived || (e.payments || []).length)) e.trip = true; else delete e.trip;
+  }
   return events;
 }
 function handoffFor(S, d, shared, events) {
@@ -590,11 +603,11 @@ function build(data, opt) {
 
   const currentPeriod = (list, day) => list.find(p => p.start <= day && day <= p.end) || list.filter(p => p.start > day).sort((a, b) => (a.start < b.start ? -1 : 1))[0] || list[list.length - 1] || null;
   function analyzePeriod(p) {
-    const prev = periodList(S).filter(x => x.end < p.start).sort((a, b) => (a.end < b.end ? -1 : 1)).pop();
+    const list = periodList(S), prev = list.filter(x => x.end < p.start).sort((a, b) => (a.end < b.end ? -1 : 1)).pop();
     return BU.analyze(p, {
       rows: S.daily, balances: S.balances, accounts: S.accounts.accounts, categories: CATS(S), transactions: S.transactions,
       coverage: (S.lastImport && S.lastImport.coverage) || {}, today, previousGoal: prev ? prev.cashGoal : 0,
-      events: S.events, path: S.path, deposits: S.deposits, bills: S.bills, lastImport: S.lastImport,
+      events: S.events, path: S.path, periods: list, deposits: S.deposits, bills: S.bills, lastImport: S.lastImport,
       openingForecast: openingFor(S, TL(), p.start),
       bankRun: () => bankRun(S, flowModelOnce),
     });

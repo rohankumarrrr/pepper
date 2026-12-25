@@ -16,7 +16,7 @@ function labelOf(ctx, k) {
   return PLAIN[k] || window.Budget.BUCKET_LABELS[k] || k;
 }
 
-const tripsOf = (ctx, R) => [...new Set((R.events || []).concat((ctx.S.expenses || []).filter(x => !x.archived).flatMap(x => (x.match || []).filter(k => /^events\//.test(k)))))];
+const tripsOf = (ctx, R) => [...new Set((R.events || []).concat((ctx.S.expenses || []).filter(x => !x.archived).flatMap(x => (x.match || []).filter(k => /^events\//.test(k)).concat(window.Events && window.Events.tripKey(x) ? [window.Events.tripKey(x)] : []))))];
 const offered = (ctx, R, row, k) => !!k && ((R.lines || ctx.categories).some(l => l[0] === k) || tripsOf(ctx, R).includes(k) || k === 'ignore' || (k === 'income' && +row.amount < 0));
 
 function model(ctx) {
@@ -123,7 +123,9 @@ function inspector(ctx, M, row) {
   const step = d => M.ask[(i + d + n) % n];
   const nav = r.ask && n > 1 ? `<div class="ti-nav"><span class="lbl">${i + 1} of ${n} to file</span><span class="grow"></span>
     <a class="btn sm ic txt ti-prev" href="${hrefOf(step(-1).id)}" aria-label="Previous to file">${U.icon('chev')}</a><a class="btn sm ic txt" href="${hrefOf(step(1).id)}" aria-label="Next to file">${U.icon('chev')}</a></div>` : '';
-  const plan = (ctx.S.expenses || []).find(x => !x.archived && ((x.txs || []).includes(r.id) || ((x.match || []).includes(r.key) && x.start && r.date >= (x.matchFrom || x.start) && r.date <= (x.end || x.start))));
+  const evs = ctx.S.events || [], applies = e => !window.Events || window.Events.applies(e, ctx.S.path);
+  const activePlans = (ctx.S.expenses || []).filter(x => { const e = evs.find(ev => ev.expense === x.id); return !x.archived && (!e || applies(e)); });
+  const plan = window.Budget ? window.Budget.expenseForRow(r, activePlans, evs, ctx.S.path, ctx.S) : null;
   const same = M.rows.filter(x => x.name === r.name && x.id !== r.id).length;
   const cat = r.src ? `<div class="ti-f"><label class="lbl" for="ti-cat">Category</label><span class="drop"><span class="pdot dd" style="background:${U.hue(r.key)}"></span><select id="ti-cat">${lineOptions(ctx, M, r)}</select>${down}</span>
       ${r.ask ? `<p class="sub ti-why">${r.key && r.key === r.ask.suggest ? U.badge('Pepper’s guess', 'v') : ''}<span>${esc(WHY[r.ask.why] || WHY.new)}</span></p>` : ''}</div>`

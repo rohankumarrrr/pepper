@@ -194,7 +194,7 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
   }
 
   const list = billList && Array.isArray(billList.bills) ? billList : { bills: [], dismissed: [] };
-  const lines = (cm.categories || []).map(c => [c[0], c[1]]), trips = (expenses || []).filter(x => x.kind === 'trip' && !x.archived).map(x => EV.claimKey({ label: x.name }));
+  const lines = (cm.categories || []).map(c => [c[0], c[1]]), trips = (expenses || []).filter(x => !x.archived).map(x => EV.tripKey(x)).filter(Boolean);
   const events = [...new Set(Object.entries(cm.map || {}).filter(([, k]) => k === 'events').map(([n]) => 'events/' + n).concat(trips))];
   const newest = (a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : a.id < b.id ? -1 : 1);
   return {

@@ -126,7 +126,7 @@ function payments(x, o) {
   out.forEach(p => { delete p.label; delete p.column; });
   const by = new Map();
   for (const p of out) {
-    const k = p.date + (p.paid ? '|paid' : ''), q = by.get(k);
+    const k = p.date + (p.paid ? '|paid' : '') + (p.payback && p.payback.into ? '|' + p.payback.into : ''), q = by.get(k);
     if (!q) { by.set(k, Object.assign({}, p)); continue; }
     q.amount = r2(q.amount + p.amount);
     if (p.payback) q.payback = q.payback ? Object.assign({}, q.payback, { amount: r2(q.payback.amount + p.payback.amount), by: [q.payback.by, p.payback.by].filter(Boolean).sort().pop() }) : p.payback;
@@ -170,6 +170,7 @@ function toEvent(x, prev) {
   });
   if ((x.match || []).length) Object.assign(e, { match: x.match.slice(), from: x.matchFrom || x.start, to: x.end }); else { delete e.match; delete e.from; delete e.to; }
   if (x.kind === 'envelope') e.envelope = true; else delete e.envelope;
+  if (x.kind === 'trip') e.trip = true; else delete e.trip;
   if (S.fund && S.fund.back > 0.005) e.reimbursed = Object.assign(S.fund.from ? { from: S.fund.from } : {}, { amount: S.fund.back }); else delete e.reimbursed;
   const bought = S.items.filter(it => it.stage === 'bought' && it.paid.key && it.paid.date).map(it => Object.assign({ date: it.paid.date, key: it.paid.key, amount: r2(+it.paid.amount || 0) }, it.paid.tx ? { tx: it.paid.tx } : {}));
   if (bought.length) e.purchases = bought; else delete e.purchases;
@@ -178,9 +179,16 @@ function toEvent(x, prev) {
 }
 function cutAt(e, day, envelope) {
   const ahead = p => !p.paid && p.date > day;
-  if (!(e.payments || []).some(ahead) && !(e.to && e.to > day)) return e;
+  const cap = d => !envelope && d && d > day;
+  const capTo = (e.to && e.to > day) || (!envelope && (e.match || []).length && e.from && !e.to);
+  if (!(e.payments || []).some(ahead) && !capTo && !cap(e.date)) return e;
   const pay = (e.payments || []).filter(p => envelope || !ahead(p)).map(p => (ahead(p) ? Object.assign({}, p, { date: day }) : p));
-  return Object.assign({}, e, { amount: r2(pay.reduce((a, p) => a + p.amount, 0)), payments: pay }, e.to && e.to > day ? { to: day } : {});
+  const lastPay = pay.length ? pay.map(p => p.date).sort().pop() : null, end = lastPay || day;
+  const out = Object.assign({}, e, { amount: r2(pay.reduce((a, p) => a + p.amount, 0)), payments: pay },
+    cap(e.date) ? { date: end } : {},
+    capTo ? { to: day } : {});
+  if (!envelope && !pay.length) delete out.trip;
+  return out;
 }
 
 let seq = 0;

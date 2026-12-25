@@ -51,15 +51,33 @@ function todaySpending(A, transactions, today) {
   const reserveOf = id => (P.reserves || []).find(r => r.id === id) || {};
   const moved = [];
   for (const r of P.reserves || []) for (const p of r.purchases || []) if (p.date === today) moved.push({ r, p, used: false });
-  const items = (transactions || []).filter(t => t.date === today && Math.abs(+t.amount || 0) >= 0.005).map(t => {
-    const named = moved.filter(x => x.p.tx === t.id), m = named[0] || moved.find(x => !x.used && !x.p.tx && x.p.key === t.key && Math.abs(+x.p.amount - +t.amount) < 0.01);
-    for (const x of named.length ? named : m ? [m] : []) x.used = true;
-    const line = m ? 'reserve:' + m.r.id : B.lineOf({ date: t.date, key: t.key }, P);
-    const amount = round2(+t.amount), it = { id: t.id, name: merchantName(t.name), raw: t.name || '', key: t.key, account: t.account || null, pending: !!t.pending, amount, line, counted: 0 };
-    if (line.indexOf('reserve:') === 0) return Object.assign(it, { kind: 'reserve', aside: reserveOf(line.slice(8)).label || 'A big expense' });
-    const L = lines.get(line);
-    return Object.assign(it, L ? { kind: 'everyday', label: L.label } : { kind: 'outside', label: line });
-  });
+  const txs = (transactions || []).filter(t => t.date === today && Math.abs(+t.amount || 0) >= 0.005);
+  const exact = new Map();
+  for (const t of txs) {
+    const named = moved.filter(x => x.p.tx === t.id), m = named[0] || moved.find(x => !x.used && !x.p.tx && !x.p.splitTx && x.p.key === t.key && Math.abs(+x.p.amount - +t.amount) < 0.01);
+    if (m) { for (const x of named.length ? named : [m]) x.used = true; exact.set(t, m); }
+  }
+  const items = [];
+  for (const t of txs) {
+    const m = exact.get(t);
+    const splits = !m ? moved.filter(x => !x.used && ((x.p.splitTx && x.p.splitTx === t.id) || (!x.p.tx && !x.p.splitTx && +t.amount < 0 && +x.p.amount < 0 && x.p.key === t.key && Math.abs(+x.p.amount) < Math.abs(+t.amount) - 0.005))) : [];
+    const push = (amt, line) => {
+      const amount = round2(amt), it = { id: t.id, name: merchantName(t.name), raw: t.name || '', key: t.key, account: t.account || null, pending: !!t.pending, amount, line, counted: 0 };
+      if (line.indexOf('reserve:') === 0) items.push(Object.assign(it, { kind: 'reserve', aside: reserveOf(line.slice(8)).label || 'A big expense' }));
+      else { const L = lines.get(line); items.push(Object.assign(it, L ? { kind: 'everyday', label: L.label } : { kind: 'outside', label: line })); }
+    };
+    if (m) push(+t.amount, 'reserve:' + m.r.id);
+    else if (splits.length) {
+      let rem = round2(+t.amount);
+      for (const x of splits) {
+        if (Math.abs(+x.p.amount) > Math.abs(rem) + 0.005) continue;
+        x.used = true;
+        push(+x.p.amount, 'reserve:' + x.r.id);
+        rem = round2(rem - +x.p.amount);
+      }
+      if (Math.abs(rem) >= 0.005) push(rem, B.lineOf({ date: t.date, key: t.key, amount: rem }, P));
+    } else push(+t.amount, B.lineOf({ date: t.date, key: t.key, amount: t.amount }, P));
+  }
   let counted = 0;
   for (const [key, L] of lines) {
     let bill = round2(billToday(L, today));
@@ -174,7 +192,7 @@ function upcoming(opts) {
   }
   if (A) {
     for (const r of A.reserves) if (r.date && inWin(r.date.length === 7 ? r.date + '-01' : r.date) && r.left > 0.5) items.push({ date: r.date.length === 7 ? r.date + '-01' : r.date, kind: 'reserve', label: r.label,
-      note: r.owed > 0.5 ? `your ${fmt(r.reserved)} share, plus the ${fmt(r.owed)} ${r.payback.from || 'they'} pays back` : `left of the ${fmt(r.reserved)} reserved`, amount: r.left });
+      note: r.owed > 0.5 ? (r.reserved < 0 ? `${fmt(-r.reserved)} ${!(r.paidBefore || r.spentBefore > 0.5) ? 'paid back early' : 'already fronted'}; ${fmt(r.owed)} ${r.payback.from || 'they'} pays back` : `your ${fmt(r.reserved)} share, plus the ${fmt(r.owed)} ${r.payback.from || 'they'} pays back`) : (r.reserved < 0 ? `${fmt(r.left)} left after ${fmt(-r.reserved)} paid back early` : `left of the ${fmt(r.reserved)} reserved`), amount: r.left });
     for (const x of A.incoming) if (x.date && !x.received && inWin(x.date) && B.stillToCome(x)) items.push({ date: x.date, kind: 'in', label: x.label, amount: -B.stillToCome(x), expense: x.expense });
     for (const r of A.reserves) {
       const by = r.owed > 0.5 ? (r.payback.by || A.period.end) : null;
@@ -201,9 +219,8 @@ function weekView(opts) {
   const txFrom = first(tx), rowsFrom = first(daily), dataFrom = [txFrom, rowsFrom].filter(Boolean).sort()[0] || null;
   const applies = e => !Ev || Ev.applies(e, opts.path);
   const expenses = (opts.expenses || []).filter(x => !x.archived && x.start).filter(x => { const e = events.find(ev => ev.expense === x.id); return !e || applies(e); })
-    .map(x => Object.assign({}, x, { end: x.end && x.end >= x.start ? x.end : x.start }));
-  const countsFrom = x => x.matchFrom || x.start;
-  const expenseOf = r => expenses.find(x => (r.id && (x.txs || []).includes(r.id)) || ((x.match || []).includes(r.key) && r.date >= countsFrom(x) && r.date <= x.end)) || null;
+    .map(x => Object.assign({}, x, { matchTo: x.end || null, end: x.end && x.end >= x.start ? x.end : x.start }));
+  const expenseOf = r => B.expenseForRow(r, expenses, events, opts.path, { periods: opts.periods, today });
   const ahead = to >= today ? upcoming({ today, from, to, bills: opts.bills, A: opts.A, daily, transactions: tx, statements: opts.statements, labels: opts.labels, reminders: opts.reminders }).items.filter(i => i.kind !== 'reserve') : [];
   const held = (((opts.A || {}).reserves) || []).filter(r => r.event && !r.expense && !r.invest && !r.closed && +r.left > 0.5).map(r => {
     const e = events.find(x => x.id === r.id) || {};
@@ -245,7 +262,8 @@ function weekView(opts) {
     });
   }
   const spans = expenses.filter(x => x.start <= to && x.end >= from).map(x => {
-    const counted = (x.match || []).length ? round2(sum(daily.filter(r => x.match.includes(r.key) && r.date >= countsFrom(x) && r.date <= x.end), r => +r.amount)) : null;
+    const hasMatch = !!(x.match || []).length, rows = hasMatch || (Ev && Ev.tripKey(x)) ? daily.filter(r => expenseOf(r) === x) : [];
+    const counted = hasMatch || rows.length ? round2(sum(rows, r => +r.amount)) : null;
     return { id: x.id, name: x.name, kind: x.kind, icon: x.icon || null, start: x.start, end: x.end, from: x.start < from ? from : x.start, to: x.end > to ? to : x.end,
       before: x.start < from, after: x.end > to, days: span(x.start, x.end), expected: x.expected != null ? +x.expected : null, cap: x.cap != null ? +x.cap : null,
       spent: counted, left: counted != null && x.expected != null ? round2(+x.expected - counted) : null };

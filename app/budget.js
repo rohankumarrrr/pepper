@@ -27,7 +27,7 @@ function analyzeOf(ctx, p) {
   return B.analyze(p, {
     rows: ctx.daily, balances: ctx.balances, accounts: ctx.accounts.accounts || ctx.accounts, categories: ctx.categories, transactions: ctx.transactions,
     coverage: (ctx.lastImport && ctx.lastImport.coverage) || {}, today: ctx.today, previousGoal: prev ? prev.cashGoal : 0,
-    events: ctx.events, path: ctx.path, deposits: ctx.deposits, bills: ctx.bills, lastImport: ctx.lastImport,
+    events: ctx.events, path: ctx.path, periods: list, deposits: ctx.deposits, bills: ctx.bills, lastImport: ctx.lastImport,
     openingForecast: ctx.openingFor ? ctx.openingFor(p.start) : null,
     bankRun: ctx.bankRun,
   });
@@ -152,7 +152,11 @@ function planOf(S0) {
 function setupNumbers(S0, ctx) {
   const days = S0.end >= S0.start ? B.span(S0.start, S0.end) : 0;
   const opening = S0.start > ctx.today && ctx.openingFor ? ctx.openingFor(S0.start) : null;
-  const ev = window.Events ? window.Events.forPeriod({ start: S0.start, end: S0.end, eventNotes: {} }, ctx.events || [], ctx.path, ctx.today) : { reserves: [], incoming: [] };
+  const P = { start: S0.start, end: S0.end, eventNotes: {} };
+  const ev = window.Events ? window.Events.forPeriod(P, ctx.events || [], ctx.path, ctx.today) : { reserves: [], incoming: [] };
+  const cov = (ctx.lastImport && ctx.lastImport.coverage) || {}, thru = cov.transactionsThrough || ctx.today;
+  const bctx = { daily: ctx.daily || [], transactions: ctx.transactions, events: ctx.events || [], path: ctx.path, periods: ((ctx.doc && ctx.doc.plan) || {}).periods || ctx.periods, today: ctx.today, through: thru };
+  ev.reserves = ev.reserves.map(r => { const before = B.spentBeforeOf(r, P, bctx); return before != null ? Object.assign({}, r, { spentBefore: before }) : r; });
   const added = S0.newEvents.filter(x => x.label && +x.amount && x.date >= S0.start && x.date <= S0.end);
   const plan = S0.pay ? planOf(S0) : { incoming: [], reserves: [] }, pay = plan.incoming, invest = plan.reserves;
   const invested = invest.reduce((a, r) => a + r.total, 0);
