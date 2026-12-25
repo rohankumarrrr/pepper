@@ -162,8 +162,9 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
       charges.push({ date, amount: t.amount, key: LB.merchantKey(t, ownRe).key, name: shown(t), transfer: transfer || !!(said && said.transfer), line: line && line !== 'ignore' && line !== 'income' ? line : null });
     }
     counts[from]++;
-    if (transfer) moves.push({ account_id: account, date, amount: t.amount, pending: !!t.pending });
-    shaped.push(A.shapeRow(t, { id, account, date, category, transfer }));
+    const shape = A.shapeRow(t, { id, account, date, category, transfer });
+    shaped.push(shape);
+    if (transfer) moves.push(Object.assign({ other_side: byId[r.otherId] ? idOf(byId[r.otherId]) : null, card_payment: LB.cardPayment(t) }, shape));
     const row = { id, date, amount: round2(t.amount), name: shown(t), account: nameOfAccount(t.account_id), pending: !!t.pending };
     if (from === 'none' && spend && !backlog) ask.push(Object.assign(row, { suggest: r.key || r.suggest || null, tier: r.tier, why: r.from || null, seen: r.seen || 0 }));
     else if (from === 'pepper' && spend && date >= filedFrom) filed.push(Object.assign(row, { key, kind: r.kind, why: r.kind === 'spend' ? r.from : r.kind === 'transfer' ? r.how : r.income, seen: r.seen || 0 }));

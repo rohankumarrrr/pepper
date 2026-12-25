@@ -299,6 +299,7 @@ function receipt(M) {
   const held = A.reserves.filter(r => r.left > 0.005);
   const cash = P ? rl(`Cash on ${U.dateLabel(P.from)}`, P.opening) + A.opening.rows.map(r => rs(esc(r.name), r.balance)).join('')
       + (A.opening.pendingNet ? rs('Pending, not in the balances yet', -A.opening.pendingNet) : '')
+      + (A.opening.betweenAccounts ? rs(A.opening.betweenAccounts > 0 ? 'On its way between your accounts' : 'In two of your accounts at once', A.opening.betweenAccounts) : '')
       + rl(`Spent since ${U.dateLabel(P.from)}`, -P.spent)
       + (P.arrived >= 0.005 ? rl('Money that arrived', P.arrived) + P.arrivedItems.map(x => rs(`${esc(x.label)}${x.on ? `, ${U.dateLabel(x.on)}` : ''}`, x.amount)).join('') : '')
       + (P.interest >= 0.005 ? rl('Interest', P.interest) : '') + (P.invested >= 0.005 ? rl('Moved to investments', -P.invested) : '')

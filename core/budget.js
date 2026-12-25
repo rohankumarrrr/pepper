@@ -229,7 +229,7 @@ function analyze(period, ctx) {
   const goalless = P.cashGoal == null || P.cashGoal === '';
   const goal = goalless ? 0 : +P.cashGoal || 0;
   const fromForecast = projected && ctx.openingForecast != null;
-  const openingCash = projected ? round2(fromForecast ? +ctx.openingForecast : +(ctx.previousGoal || 0)) : round2(sum(Object.values(P.opening.accounts)) - (+P.opening.pendingNet || 0));
+  const openingCash = projected ? round2(fromForecast ? +ctx.openingForecast : +(ctx.previousGoal || 0)) : round2(sum(Object.values(P.opening.accounts)) - (+P.opening.pendingNet || 0) + (+P.opening.betweenAccounts || 0));
   const openingRows = projected ? [] : Object.entries(P.opening.accounts).map(([id, bal]) => {
     const a = (ctx.accounts || []).find(x => x.id === id) || {};
     return { id, name: a.name || id, bucket: a.bucket, balance: +bal };
@@ -496,7 +496,7 @@ function analyze(period, ctx) {
 
   return {
     period: P, days: N, dayList, through, known, after, today, paceDay, measured,
-    opening: { cash: openingCash, rows: openingRows, asOf: projected ? null : P.opening.asOf, projected, fromForecast, pendingNet: projected ? 0 : +P.opening.pendingNet || 0, source: projected ? null : P.opening.source || null, corrections: projected ? [] : P.opening.corrections || [] },
+    opening: { cash: openingCash, rows: openingRows, asOf: projected ? null : P.opening.asOf, projected, fromForecast, pendingNet: projected ? 0 : +P.opening.pendingNet || 0, betweenAccounts: projected ? 0 : +P.opening.betweenAccounts || 0, source: projected ? null : P.opening.source || null, corrections: projected ? [] : P.opening.corrections || [] },
     goalless, goal, endCash,
     incoming, incomeIn, onTheWayAtStart: round2(onTheWayAtStart), onTheWayNow: round2(onTheWayNow),
     reserves, reservedAtStart: round2(reservedAtStart), reservesLeft: round2(reservesLeft),

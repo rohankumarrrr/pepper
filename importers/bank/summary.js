@@ -6,6 +6,7 @@ const localDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,
 const EV = require('../../core/events.js');
 const INV = require('../../core/investments.js');
 const { HELD_DAYS, chargesInBalance } = require('./held.js');
+const { PAIR_DAYS } = require('../../core/labels.js');
 const TAX_PAYMENT = /\birs\b|us ?treas|usataxpymt|dept?\.? of rev|department of revenue|franchise tax|div(ision)? of tax|taxation|\btax pay|nys dtf|nj div|comptroller/i;
 const RATE_CYCLES = 6, CYCLE_OFF_APY = 0.10, DEPOSIT_DAYS = 120;
 const depositsFrom = today => dstr(dnum(today) - DEPOSIT_DAYS);
@@ -144,6 +145,39 @@ function heldInCardBalance(card, pendingRows) {
 const dayOf = (at, timeZone) => (!timeZone || String(at || '').length <= 10 ? String(at || '').slice(0, 10) : new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at)));
 
 const ROWS_KEPT_DAYS = 400, SETTLES_IN = 45;
+const usd = v => `$${v.toFixed(2)}`;
+function betweenAccounts({ moves, readOn, start, ledgerOf, notInYet, seenOn }) {
+  const sides = new Map(), late = [], said = [];
+  for (const t of moves) {
+    const L = ledgerOf(t), on = L && readOn[L.id], date = String(t.date).slice(0, 10), posted = String(t.posted || date).slice(0, 10);
+    if (!on) continue;
+    const missing = notInYet(t, on), near = dnum(on) - dnum(posted) <= PAIR_DAYS;
+    sides.set(t.transaction_id, { t, on, date, id: L.id, name: L.name, amount: +t.amount || 0, posted, missing, near, maybe: !missing && near && seenOn(t) > on });
+  }
+  let net = 0;
+  for (const x of sides.values()) {
+    const other = sides.get(x.t.other_side);
+    if (!x.t.other_side && x.t.card_payment && x.date < start && x.near) said.push(`Pepper couldn’t find the other side of ${x.name}’s ${usd(Math.abs(x.amount))} card payment from ${x.posted}, so this opening could be off by that much`);
+    if (!other || !(x.amount > 0)) continue;
+    late.push(...[x, other].filter(side => side.missing && side.date < start));
+    if (other.missing && !x.missing && !x.maybe) {
+      net += x.amount;
+      said.push(`${usd(x.amount)} had left ${x.name} and hadn’t reached ${other.name} yet, so it’s counted`);
+    } else if (x.missing && !other.missing && !other.maybe) {
+      net -= x.amount;
+      said.push(`${usd(x.amount)} had reached ${other.name} and hadn’t left ${x.name} yet, so it’s counted once`);
+    } else if (x.maybe && other.maybe) {
+      const onDays = x.posted === other.posted ? x.posted : `${x.posted} and ${other.posted}`;
+      said.push(`Pepper couldn’t tell whether ${x.name}’s or ${other.name}’s balance already showed the ${usd(x.amount)} moved on ${onDays}, so this opening could be off by that much`);
+    } else if (x.maybe !== other.maybe) {
+      const unsure = x.maybe ? x : other, known = x.maybe ? other : x;
+      const cond = known.missing ? 'did' : 'didn’t';
+      const off = x.maybe !== known.missing ? 'high' : 'low';
+      said.push(`Pepper couldn’t tell whether ${unsure.name}’s balance already showed the ${usd(x.amount)} moved on ${unsure.posted}. If it ${cond}, this opening is too ${off} by that much`);
+    }
+  }
+  return { net: round2(net), late, said };
+}
 function summarize(input) {
   const { today, pulledAt, cacheInfo, connections, accounts, history, transactions, catMap, ledgerAccounts, periods } = input;
   const CATS = catMap.categories.map(c => c[0]);
@@ -315,7 +349,8 @@ function summarize(input) {
     statements.push({ account: L.id, name: L.name, closedOn, dueOn, balance: owedAtClose, paid, credited, left: round2(Math.max(0, owedAtClose - paid - credited)), owedNow, postedSince: posted, balanceFrom: bank ? 'bank' : before[before.length - 1] });
   }
 
-  const openings = [];
+  const openings = [], seenOn = at => dayOf(at, input.timeZone);
+  const notInYet = (t, on) => !!t.pending || !!(t.posted_by && seenOn(t.pending_at) >= on && seenOn(t.posted_by) > on) || String(t.posted || t.date).slice(0, 10) >= on;
   for (const p of periods || []) {
     const kept = p.opening && p.opening.accounts ? p.opening : null;
     if (p.start > today || (kept && !(kept.auto && kept.settlesOn >= today))) continue;
@@ -332,8 +367,7 @@ function summarize(input) {
       if (!on || date >= start) return [];
       const held = L.bucket === 'card' ? ((input.inBalance || {})[t.account_id] || {})[on] : {}, had = (held || {})[t.transaction_id];
       if (t.plaid_deleted) { if (had !== undefined) putBack(L, had); return []; }
-      const waited = t.posted_by && dayOf(t.pending_at, input.timeZone) >= on && dayOf(t.posted_by, input.timeZone) > on;
-      if (!(t.pending || waited || String(t.posted || date) >= on)) return [];
+      if (!notInYet(t, on)) return [];
       if (!held && amount > 0 && date <= on) cantTell[L.id] = round2((cantTell[L.id] || 0) + amount);
       if (had > amount) putBack(L, had - amount);
       return had === undefined ? [t] : round2(amount - had) > 0 ? [Object.assign({}, t, { amount: round2(amount - had) })] : [];
@@ -342,11 +376,16 @@ function summarize(input) {
     const read = [...new Set(Object.values(readOn))].sort().pop(), older = ledgerAccounts.filter(L => readOn[L.id] < read), byAccount = {};
     for (const L of ledgerAccounts) { const mine = pend.filter(t => M.byAccount[t.account_id] === L); if (mine.length) byAccount[L.id] = round2(mine.reduce((a, t) => a + (+t.amount || 0), 0)); }
     const out = pend.filter(t => +t.amount > 0).length, back = pend.length - out, one = pend.length === 1;
-    const notInYet = [out ? `less ${out} charge${out === 1 ? '' : 's'}` : '', back ? `plus ${back} deposit${back === 1 ? '' : 's'} or refund${back === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    const adjusted = [out ? `less ${out} charge${out === 1 ? '' : 's'}` : '', back ? `plus ${back} deposit${back === 1 ? '' : 's'} or refund${back === 1 ? '' : 's'}` : ''].filter(Boolean).join(' and ');
+    const between = betweenAccounts({ moves: input.moves || [], readOn, start, notInYet, ledgerOf: t => M.byAccount[t.account_id], seenOn: t => seenOn(t.created_timestamp) });
+    for (const x of between.late) byAccount[x.id] = round2((byAccount[x.id] || 0) + x.amount);
+    const source = [`Bank balances as last read on ${read}${older.length ? ` (${older.map(L => `${L.name}’s is from ${readOn[L.id]}`).join(', ')})` : ''}${adjusted ? `, ${adjusted} from before the period that ${one ? 'wasn' : 'weren'}’t in them yet` : ''}`]
+      .concat(ledgerAccounts.filter(L => cantTell[L.id]).map(L => `Pepper couldn’t tell whether ${L.name}’s balance already held ${usd(cantTell[L.id])} of that. If it did, this opening is too low by that much`))
+      .concat(ledgerAccounts.filter(L => neverPosted[L.id]).map(L => `${L.name}’s balance held ${usd(neverPosted[L.id])} of charges the bank has since dropped or lowered, so that was put back`), between.said).join('. ');
     openings.push({
       period: p.id, again: !!kept, asOf: start, accounts: accts, pendingNet: round2(pend.reduce((a, t) => a + (+t.amount || 0), 0)), pendingByAccount: byAccount,
       settlesOn: [dstr(dnum(start) + SETTLES_IN), ...ledgerAccounts.filter(L => L.bucket === 'card' && readOn[L.id]).map(L => dstr(dnum(readOn[L.id]) + HELD_DAYS))].sort()[0],
-      source: `Bank balances as last read on ${read}${older.length ? ` (${older.map(L => `${L.name}’s is from ${readOn[L.id]}`).join(', ')})` : ''}${notInYet ? `, ${notInYet} from before the period that ${one ? 'wasn' : 'weren'}’t in them yet` : ''}${ledgerAccounts.filter(L => cantTell[L.id]).map(L => `. Pepper couldn’t tell whether ${L.name}’s balance already held $${cantTell[L.id].toFixed(2)} of that. If it did, this opening is too low by that much`).join('')}${ledgerAccounts.filter(L => neverPosted[L.id]).map(L => `. ${L.name}’s balance held $${neverPosted[L.id].toFixed(2)} of charges the bank has since dropped or lowered, so that was put back`).join('')}`,
+      source, ...(between.net ? { betweenAccounts: between.net } : {}),
     });
   }
 

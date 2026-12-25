@@ -95,7 +95,7 @@ function applyOpenings(S) {
     const p = periods.find(x => x.id === o.period);
     const was = p && p.opening && p.opening.accounts ? p.opening : null;
     if (!p || !o.accounts || (was && !(was.auto && was.settlesOn))) continue;
-    const next = { asOf: o.asOf, accounts: o.accounts, pendingNet: o.pendingNet, pendingByAccount: o.pendingByAccount, source: o.source, auto: true, settlesOn: was ? was.settlesOn : o.settlesOn };
+    const next = { asOf: o.asOf, accounts: o.accounts, pendingNet: o.pendingNet, pendingByAccount: o.pendingByAccount, source: o.source, auto: true, settlesOn: was ? was.settlesOn : o.settlesOn, ...(o.betweenAccounts ? { betweenAccounts: o.betweenAccounts } : {}) };
     if (JSON.stringify(was) === JSON.stringify(next)) continue;
     p.opening = next;
     changes.push(`${p.label}: opening cash ${was ? 'worked out again, because the bank changed something from before the period' : 'taken from the bank balances'}.`);

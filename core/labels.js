@@ -46,28 +46,71 @@ function merchantKey(t, own) {
 
 const movement = t => { const p = pfc(t).primary; return p === 'TRANSFER_IN' || p === 'TRANSFER_OUT' || p === 'LOAN_PAYMENTS'; };
 const cardPayment = t => pfc(t).detailed === 'LOAN_PAYMENTS_CREDIT_CARD_PAYMENT';
+const PAIR_DAYS = 5;
 function half(t, accounts, own) {
   if (!movement(t)) return false;
   if ((accounts[t.account_id] || {}).type === 'credit' && !(+t.amount < 0)) return false;
   const mk = merchantKey(t, own);
   return mk.own || mk.account || (!t.merchant_name && !mk.p2p);
 }
+function bestPairs(cand) {
+  if (cand.length <= 1) return cand;
+  const left = [...new Set(cand.map(e => e.a))], right = [...new Set(cand.map(e => e.b))];
+  const li = new Map(left.map((a, i) => [a, i])), ri = new Map(right.map((b, j) => [b, j]));
+  const byL = Array.from({ length: left.length }, () => []);
+  for (const e of cand) byL[li.get(e.a)].push({ i: li.get(e.a), j: ri.get(e.b), w: e.w, e });
+  const matchL = Array(left.length).fill(null), matchR = Array(right.length).fill(null);
+  for (;;) {
+    const distL = left.map((_, i) => (matchL[i] ? Infinity : 0)), distR = Array(right.length).fill(Infinity), prevR = Array(right.length).fill(null);
+    for (let step = 0; step < left.length; step++) {
+      let moved = false;
+      for (let i = 0; i < left.length; i++) if (distL[i] < Infinity) for (const ed of byL[i]) {
+        if (matchL[i] === ed) continue;
+        const nd = distL[i] + ed.w;
+        if (nd < distR[ed.j]) {
+          distR[ed.j] = nd; prevR[ed.j] = ed; moved = true;
+          const back = matchR[ed.j];
+          if (back && nd - back.w < distL[back.i]) distL[back.i] = nd - back.w;
+        }
+      }
+      if (!moved) break;
+    }
+    let end = -1;
+    for (let j = 0; j < right.length; j++) if (!matchR[j] && distR[j] < Infinity && (end < 0 || distR[j] < distR[end])) end = j;
+    if (end < 0) break;
+    for (let j = end; j >= 0;) {
+      const ed = prevR[j], prev = matchL[ed.i];
+      matchL[ed.i] = ed; matchR[j] = ed;
+      j = prev ? prev.j : -1;
+    }
+  }
+  return matchL.filter(Boolean).map(ed => ed.e);
+}
 function transfers(all, accounts, extra, own) {
   const out = new Map(), rows = all.filter(t => !((accounts[t.account_id] || {}).type === 'credit' && RW.isRedemption(t)));
-  const legs = rows.filter(t => half(t, accounts, own)).map(t => ({ id: t.transaction_id, account: t.account_id, date: t.date, c: cents(t.amount), own: true }))
+  const legs = rows.filter(t => half(t, accounts, own)).map(t => ({ id: t.transaction_id, account: t.account_id, date: t.date, c: cents(t.amount), own: true, cardPay: cardPayment(t), loan: pfc(t).primary === 'LOAN_PAYMENTS' }))
     .concat((extra || []).map(t => ({ id: t.id, account: t.account_id, date: String(t.date).slice(0, 10), c: cents(t.amount), own: false })));
+  const kindOf = l => {
+    const type = (accounts[l.account] || {}).type;
+    if (l.cardPay || (l.c < 0 && type === 'credit')) return 'card';
+    if (l.loan || (l.c < 0 && type === 'loan')) return 'loan';
+    return 'transfer';
+  };
   const by = new Map();
   for (const l of legs) { const k = Math.abs(l.c); if (!k) continue; if (!by.has(k)) by.set(k, []); by.get(k).push(l); }
   for (const group of by.values()) {
     const cand = [];
-    for (const a of group) for (const b of group) if (a.c > 0 && b.c < 0 && a.account !== b.account) { const d = Math.abs(dnum(a.date) - dnum(b.date)); if (d <= 5) cand.push({ a, b, d }); }
-    cand.sort((x, y) => x.d - y.d || (x.a.id < y.a.id ? -1 : 1));
-    const used = new Set();
-    for (const { a, b } of cand) {
-      if (used.has(a.id) || used.has(b.id)) continue;
-      used.add(a.id); used.add(b.id);
-      if (a.own) out.set(a.id, { how: 'pair', other: b.account });
-      if (b.own) out.set(b.id, { how: 'pair', other: a.account });
+    for (const a of group) for (const b of group) if (a.c > 0 && b.c < 0 && a.account !== b.account) {
+      const toType = (accounts[b.account] || {}).type;
+      if ((a.cardPay || b.cardPay) && toType !== 'credit') continue;
+      if (((a.loan && !a.cardPay) || (b.loan && !b.cardPay)) && toType !== 'loan') continue;
+      const d = Math.abs(dnum(a.date) - dnum(b.date));
+      if (d <= PAIR_DAYS) cand.push({ a, b, d, w: (kindOf(a) === kindOf(b) ? 0 : 100) + d });
+    }
+    cand.sort((x, y) => x.w - y.w || (x.a.id < y.a.id ? -1 : x.a.id > y.a.id ? 1 : x.b.id < y.b.id ? -1 : x.b.id > y.b.id ? 1 : 0));
+    for (const { a, b } of bestPairs(cand)) {
+      if (a.own) out.set(a.id, { how: 'pair', other: b.account, otherId: b.id });
+      if (b.own) out.set(b.id, { how: 'pair', other: a.account, otherId: a.id });
     }
   }
   for (const t of rows) {
@@ -121,7 +164,7 @@ function run(rows, o) {
     while (j < sorted.length && sorted[j].date === sorted[i].date) j++;
     for (let k = i; k < j; k++) {
       const t = sorted[k], tr = T.get(t.transaction_id), inc = tr ? null : incomeKind(t, accounts[t.account_id]);
-      out.set(t.transaction_id, tr ? { kind: 'transfer', how: tr.how, other: tr.other, tier: 'sure' } : inc ? { kind: 'income', income: inc, tier: 'sure' } : Object.assign({ kind: 'spend' }, predict(t, index, o.rules, own, o.kinds)));
+      out.set(t.transaction_id, tr ? { kind: 'transfer', how: tr.how, other: tr.other, otherId: tr.otherId || null, tier: 'sure' } : inc ? { kind: 'income', income: inc, tier: 'sure' } : Object.assign({ kind: 'spend' }, predict(t, index, o.rules, own, o.kinds)));
     }
     for (let k = i; k < j; k++) { const truth = o.truth && o.truth(sorted[k].transaction_id); if (truth && !truth.transfer) learn(index, sorted[k], truth.key, own); }
     i = j;
@@ -129,6 +172,6 @@ function run(rows, o) {
   return out;
 }
 
-const api = { TIERS, PLAID_KINDS, isPay, ownBanks, merchantKey, transfers, incomeKind, kindKey, emptyIndex, learn, predict, run };
+const api = { TIERS, PLAID_KINDS, PAIR_DAYS, isPay, cardPayment, ownBanks, merchantKey, transfers, incomeKind, kindKey, emptyIndex, learn, predict, run };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Labels = api;
 })(typeof window !== 'undefined' ? window : globalThis);

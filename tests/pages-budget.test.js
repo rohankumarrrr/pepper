@@ -6,8 +6,9 @@ const root = path.join(__dirname, '..');
 const Demo = require(path.join(root, 'api', 'demo.js'));
 
 const DAY = '2026-12-10';
-async function shell() {
+async function shell(change = () => {}) {
   const B = Demo.build(DAY), docs = {};
+  change(B.docs);
   for (const [k, v] of Object.entries(B.docs)) docs[k] = typeof v === 'string' ? v : JSON.stringify(v);
   const R = await run(root, { seed: { docs, series: B.series }, now: Date.parse(`${DAY}T15:00:00`), quiet: true });
   await R.boot();
@@ -54,6 +55,17 @@ test('each line shows what it has left of its budget, with its pace in words', a
   const ahead = A.lines.filter(l => l.active && !l.billsTotal && R.ctx.BudgetPage.paceOf(l).cls === 'over');
   assert.ok(ahead.length && text(html).includes(`${ahead.length} ahead of pace`));
   for (const l of ahead) assert.ok(text(html).includes(`${U.money(l.pace, 0)} ahead of pace`), l.label);
+});
+
+test('money between two accounts as the period began has its own line, so the cash still adds up', async () => {
+  const usual = (await shell()), was = (await usual.on('#budget'), usual.state().A.opening.cash);
+  for (const [between, label] of [[300, 'On its way between your accounts'], [-300, 'In two of your accounts at once']]) {
+    const { R, on, state } = await shell(docs => { for (const p of docs['budgets/periods'].plan.periods) if (p.opening) p.opening.betweenAccounts = between; });
+    const t = text(await on('#budget')), U = R.ctx.UI, { A } = state(), O = A.opening, lines = O.rows.map(r => r.balance).concat(-O.pendingNet, between);
+    assert.strictEqual(O.cash, Math.round((was + between) * 100) / 100);
+    assert.strictEqual(U.money(lines.reduce((a, v) => a + v, 0), 2), U.money(O.cash, 2));
+    assert.strictEqual(figAfter(t, label), U.money(between, 2));
+  }
 });
 
 test('Home and Budget show the same Left to spend today and Cash on Jan 1', async () => {

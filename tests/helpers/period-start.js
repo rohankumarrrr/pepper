@@ -12,7 +12,7 @@ const SYNC = require('../../importers/plaid/sync-core.js');
 const PLAID = { clientId: 'cid', secret: 'shh', base: 'https://sandbox.plaid.com' }, STATE = 'plaid/store/state';
 const EVENING = '2026-06-30', LAST_PULL = `${EVENING}T20:30`, FIRST_PULL = '2026-07-01T09:00', GROCERIES_AT = '2026-07-02T12:00', LATER = '2026-07-06T09:00';
 const clock = local => Date.parse(`${local}:00-04:00`), round2 = v => Math.round(v * 100) / 100;
-const OWED = 410.55, LIMIT = 6000, COAT = 60, WITH_TIP = 69, FOR_LESS = 45, GROCERIES = 20, CHECKING = 3200, WITHOUT_THE_COAT = round2(CHECKING + 8400 - OWED);
+const OWED = 410.55, LIMIT = 6000, COAT = 60, WITH_TIP = 69, FOR_LESS = 45, GROCERIES = 20, CHECKING = 3200, SAVINGS = 8400, WITHOUT_THE_COAT = round2(CHECKING + SAVINGS - OWED);
 const period = (id, start, end) => ({ id, label: id, start, end, incoming: [], reserves: [], weights: { groceries: 300, restaurants: 200 } });
 
 const COAT_ROW = { id: 'coat', account: 'crd', amount: COAT, made: EVENING, name: 'WINTER COATS 12', merchant: 'Winter Coats', pfc: ['GENERAL_MERCHANDISE', 'CLOTHING_AND_ACCESSORIES'] };
@@ -30,7 +30,7 @@ function failing(db, fail) {
 }
 
 async function buyer(charged, o = {}) {
-  const bought = [].concat(charged), home = household(EVENING), web = new FakePlaid(home), fail = { at: 0, seen: 0 }, store = new D1Store(failing(d1(), fail)), card = home.card.accounts[0], [checking] = home.bank.accounts, at = { ms: 0 }, refuse = { step: null };
+  const bought = [].concat(charged), home = household(EVENING), web = new FakePlaid(home), fail = { at: 0, seen: 0 }, store = new D1Store(failing(d1(), fail)), card = home.card.accounts[0], [checking, savings] = home.bank.accounts, at = { ms: 0 }, refuse = { step: null };
   await store.migrate();
   const answer = web.answer.bind(web);
   web.answer = (route, b) => {
@@ -60,6 +60,7 @@ async function buyer(charged, o = {}) {
       const owed = OWED + total('crd', 'owed') + (at.ms >= clock(GROCERIES_AT) ? GROCERIES : 0), cash = round2(CHECKING - total('chk', 'owed'));
       if (o.checkingUnread && at.ms >= clock(o.checkingUnread) && at.ms < clock(o.checkingReadAgain)) refuse.bank = true; else refuse.bank = false;
       Object.assign(checking, { balance: cash, available: round2(cash - total('chk', 'waiting')) });
+      savings.balance = savings.available = round2(SAVINGS - total('sav', 'owed'));
       Object.assign(card, { balance: round2(owed), limit: o.noLimit ? null : LIMIT, available: round2(LIMIT - owed - total('crd', 'waiting') - (o.notInTheFeed || 0)) });
       return BR.pull({ store, plaid: PLAID, timeZone: 'America/New_York', now: new Date(at.ms), fetchImpl: web.fetchImpl, source: 'timer' });
     },
@@ -79,4 +80,4 @@ async function buyer(charged, o = {}) {
 }
 const HELD = { shownAt: `${EVENING}T18:00`, held: true }, NOT_HELD = { shownAt: `${EVENING}T18:00`, held: false };
 
-module.exports = { EVENING, LAST_PULL, FIRST_PULL, LATER, COAT, WITH_TIP, FOR_LESS, OWED, WITHOUT_THE_COAT, STATE, HELD, NOT_HELD, clock, round2, buyer };
+module.exports = { EVENING, LAST_PULL, FIRST_PULL, LATER, GROCERIES, COAT, WITH_TIP, FOR_LESS, OWED, WITHOUT_THE_COAT, STATE, HELD, NOT_HELD, clock, round2, buyer };
