@@ -232,11 +232,12 @@ function dataAlerts(ctx) {
   if (ctx.pullError) out.push({ id: 'pull-error', group: 'data', level: 'warn', due: null, title: COULDNT_REFRESH, detail: ctx.pullError });
   for (const c of ((ctx.coverage || {}).connections || []).filter(c => c.needsAttention)) out.push({
     id: signInAlertId(c.institution), group: 'data', level: 'warn', due: null, title: `${c.institution} needs you to sign in again`,
-    detail: c.via === 'simplefin' ? `SimpleFIN can’t read ${c.institution} until you sign in again, so its accounts may be out of date. Connections on the Accounts page says what SimpleFIN asked for.`
+    detail: c.via === 'simplefin' ? `Pepper can’t read ${c.institution} through SimpleFIN until you sign in again, so its accounts may be out of date. Connections on the Accounts page says how.`
       : `Pepper’s connection to ${c.institution} is ${c.status || 'broken'}, so its accounts may be out of date. Sign in again under Connections on the Accounts page.`,
     actions: [{ label: 'Connections', act: 'go:accounts/connections' }],
   });
   out.push(...bankAgeAlerts(ctx.connections, out, ctx));
+  for (const n of (ctx.notes || []).filter(n => /^Pepper can't read its record/.test(n))) out.push({ id: `unread-record-${/your plans/.test(n) ? 'matches' : 'openings'}`, group: 'data', level: 'warn', due: null, title: 'Pepper can’t read a record it keeps', detail: n });
   for (const n of (ctx.notes || []).filter(n => /doesn.t know|no connection has|more than one bank account|no line of their own/.test(n))) out.push({
     id: `mapping-${n.slice(0, 40)}`, group: 'data', level: 'warn', due: null, title: /account/.test(n) ? 'There’s an account Pepper can’t match' : 'Data Pepper can’t place', detail: n,
   });

@@ -64,7 +64,7 @@ async function pepper(t, o = {}) {
   const net = { up: true }, over = async work => { if (!net.up) throw new TypeError('Failed to fetch'); return work(); };
   const tool = async (name, args) => JSON.parse((await (await ask('/mcp', { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/call', params: { name, arguments: args || {} } }) })).json()).result.content[0].text);
   const online = (url, q) => over(() => ask(url, q)), hello = demo => over(async () => (await ask('/__live', { headers: Object.assign({ Upgrade: 'websocket' }, demo) })).hello);
-  return { store, refusals, at, pull, connect, disconnect, startPull, during, tool, hello, ask: online, sockets, net };
+  return { brain, store, refusals, at, pull, connect, disconnect, startPull, during, tool, hello, ask: online, sockets, net };
 }
 
 async function openPage(P, o = {}) {

@@ -230,7 +230,9 @@ function analyze(period, ctx) {
     const a = (ctx.accounts || []).find(x => x.id === id) || {};
     return { id, name: a.name || id, bucket: a.bucket, balance: +bal };
   });
-  if (projected && ctx.today && P.start <= ctx.today) flag('warn', `This period started ${label(P.start)}, but the balance history doesn’t cover every cash and card account on ${label(addDays(P.start, -1))}, so its opening cash is ${fromForecast ? 'the forecast' : 'projected from the previous period’s goal'} (${fmt(openingCash)}). Under Period, “Start with today’s balances” sets one by hand.`, 'projected');
+  const started = projected && ctx.today && P.start <= ctx.today, stoodIn = `so its opening cash is ${fromForecast ? 'the forecast' : 'projected from the previous period’s goal'} (${fmt(openingCash)})`;
+  if (started && (cov.openingsUnread || []).includes(P.id)) flag('warn', `This period started ${label(P.start)}, but Pepper can’t read its record of what was pending as each period began, ${stoodIn} until that’s repaired. Then Pepper sets it by itself. The README says how to repair it.`, 'projected');
+  else if (started) flag('warn', `This period started ${label(P.start)}, but the balance history doesn’t cover every cash and card account on ${label(addDays(P.start, -1))}, ${stoodIn}. Under Period, “Start with today’s balances” sets one by hand.`, 'projected');
   else if (projected) flag('info', `This period hasn’t started. Its opening cash is ${fromForecast ? 'what your plan forecasts for that morning' : 'projected from the previous period’s goal'} (${fmt(openingCash)}); it’s replaced by real balances when the period starts.`, 'projected');
 
   const rows = (ctx.rows || []).filter(r => r.date >= P.start && r.date <= P.end && (!through || r.date <= through));

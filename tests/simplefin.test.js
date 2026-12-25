@@ -20,13 +20,14 @@ async function person() {
   const at = { ms: START }, held = (id, conn, name, balance, ms) => ({ id, conn_id: conn.conn_id, name, balance: String(balance), 'balance-date': Math.floor((ms || at.ms) / 1000) - 3600, transactions: [] });
   const rainy = (balance, ms) => held('S1', COASTAL, 'Rainy Day Savings', balance || SAVED.coastal, ms), holiday = () => held('S2', HARBOR, 'Holiday Savings', SAVED.harbor);
   const sf = { reply: () => answer(200, { errlist: [], connections: [COASTAL, HARBOR], accounts: [rainy(), holiday()] }) };
-  const fetchImpl = async (url, o) => (!/simplefin/.test(url) ? web.fetchImpl(url, o) : /claim/.test(url) ? answer(200, 'https://user:pass@beta-bridge.simplefin.org/simplefin') : sf.reply());
+  const claim = Buffer.from('https://beta-bridge.simplefin.org/simplefin/claim/abc').toString('base64'), fetchImpl = async (url, o) => (!/simplefin/.test(url) ? web.fetchImpl(url, o) : /claim/.test(url) ? answer(200, 'https://user:pass@beta-bridge.simplefin.org/simplefin') : sf.reply());
   const ctx = o => Object.assign({ store, plaid, timeZone: ZONE, now: new Date(at.ms), fetchImpl, source: 'timer' }, o);
   await CN.linked({ store, call: SYNC.plaidClient({ fetchImpl, ...plaid }), plaid, st: (await BR.loadPlaid(store)).st, now: new Date(at.ms) }, { publicToken: web.publicToken('bank'), institution: { institution_id: 'ins_1', name: 'First Bank' } });
-  await SF.connect(store, plaid.secret, Buffer.from('https://beta-bridge.simplefin.org/simplefin/claim/abc').toString('base64'), { now: new Date(at.ms), fetchImpl, timeZone: ZONE });
+  const connect = () => SF.connect(store, plaid.secret, claim, { now: new Date(at.ms), fetchImpl, timeZone: ZONE });
+  await connect();
   let said = [];
   const worth = async () => (await store.series('netWorth')).slice(-1)[0].net_worth, balance = async id => (await store.series('balances')).filter(b => b.account === id).sort((a, b) => (a.date < b.date ? -1 : 1)).pop().balance;
-  return { sf, rainy, holiday, worth, balance, notes: () => said, pull: async (hours, o) => { at.ms = START + hours * HOUR; said = (await BR.pull(ctx(o))).summary.notes.filter(n => /^SimpleFIN/.test(n)); } };
+  return { store, sf, connect, rainy, holiday, worth, balance, notes: () => said, pull: async (hours, o) => { at.ms = START + hours * HOUR; said = (await BR.pull(ctx(o))).summary.notes.filter(n => /^SimpleFIN/.test(n)); } };
 }
 
 const LIST = { errlist: [], connections: [COASTAL, HARBOR] };
@@ -65,6 +66,25 @@ test('a bank SimpleFIN no longer lists, with nothing wrong, stops counting, and 
   await p.pull(26);
   assert.strictEqual(await p.worth(), Math.round((before - SAVED.coastal) * 100) / 100);
   assert.deepStrictEqual(p.notes(), ['SimpleFIN no longer lists Rainy Day Savings at Coastal Savings, so Pepper stopped counting it.']);
+});
+
+test('an account SimpleFIN stopped listing stays out of your figures when a later read fails, its access can’t be opened or you connect again, and counts again once it’s listed', async () => {
+  for (const [what, reply] of Object.entries(Object.assign({ 'has access that can’t be opened': null }, FAILURES))) {
+    const p = await person(), everything = p.sf.reply;
+    await p.pull(0);
+    const before = await p.worth(), without = Math.round((before - SAVED.coastal) * 100) / 100, only = () => answer(200, { errlist: [], connections: [HARBOR], accounts: [p.holiday()] });
+    p.sf.reply = only;
+    await p.pull(26);
+    if (reply) p.sf.reply = () => reply(p); else await p.store.putBlob('simplefin/access', 'damaged');
+    for (const hours of [52, 78]) { await p.pull(hours); assert.strictEqual(await p.worth(), without, `SimpleFIN ${what}, ${hours} hours in`); }
+    await p.connect();
+    p.sf.reply = () => answer(500, {});
+    await p.pull(104);
+    assert.strictEqual(await p.worth(), without, `SimpleFIN ${what}, then connected again`);
+    p.sf.reply = everything;
+    await p.pull(130);
+    assert.strictEqual(await p.worth(), before, `SimpleFIN ${what}, then lists it again`);
+  }
 });
 
 test('an older balance never replaces a newer one', async () => {

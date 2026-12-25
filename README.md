@@ -159,6 +159,14 @@ Pepper estimates. It isn't a tax preparer, and nothing in it is financial or tax
 
 - On your computer, stop Pepper and put back `worker/.wrangler` from your own backup.
 
+**If it says it can't read a record it keeps,** it still reads your banks, but waits with what needs that record. Going back to an earlier time, as above, repairs it. If you'd rather not lose what you changed since, start that one record again instead. Run this in `worker`, with your `workerName` in place of `pepper`:
+
+```sh
+npx wrangler d1 execute pepper --remote -c wrangler.deploy.json --command "DELETE FROM blobs WHERE key = 'local/matched'"
+```
+
+That's the record of which charges paid for your plans. Charges you took off a part stay off, but a part paid by a pending charge stays paid if your bank dropped that charge meanwhile, until you take it off yourself. For what was pending when each budget period began, use `local/openings`: Pepper then can't put money back into an opening it already set, if your bank drops a charge that was pending at the time. On your computer the database is always called `pepper`, and `--local` goes in place of `--remote -c wrangler.deploy.json`.
+
 Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Work on it

@@ -3,6 +3,7 @@ const path = require('path');
 const IO = require('../io.js');
 const B = require('../../core/budget.js');
 const INV = require('../../core/investments.js');
+const { objectIn } = require('../../api/blobs.js');
 const BUCKETS = ['cash', 'card', 'roth', 'brokerage', 'k401', 'ira', 'loan'];
 const isDate = s => /^\d{4}-\d{2}-\d{2}$/.test(s), isMonth = s => /^\d{4}-\d{2}$/.test(s), num = v => typeof v === 'number' && isFinite(v);
 const money = v => (Math.round(v * 100) / 100).toFixed(2);
@@ -87,8 +88,8 @@ function applyOpenings(S) {
   const periodsFile = path.join(IO.root, 'budgets', 'periods.json'), localFile = path.join(IO.root, 'budgets', 'local', 'openings.json');
   if (!IO.fs.existsSync(periodsFile)) return [];
   const doc = JSON.parse(IO.fs.readFileSync(periodsFile, 'utf8')), periods = (doc.plan || {}).periods || [];
-  let local = {};
-  try { local = JSON.parse(IO.fs.readFileSync(localFile, 'utf8')); } catch (e) {  }
+  const local = IO.fs.existsSync(localFile) ? objectIn(IO.fs.readFileSync(localFile, 'utf8')) : {};
+  if (!local) return [];
   const changes = [], dropped = new Set(S.droppedPending || []);
   for (const o of S.openings || []) {
     const p = periods.find(x => x.id === o.period);
@@ -180,7 +181,7 @@ function importSummary(S, opts) {
     importedAt: relabel ? was.importedAt : new Date().toISOString(), asOf: S.asOf, from, source: (opts && opts.source) || 'file', fingerprint: (opts && opts.fingerprint) || null,
     netWorthLatest: nwLatest, previous: relabel ? was.previous || null : prev, limits: S.limits && Object.keys(S.limits).length ? S.limits : prevLimits,
     months: (S.months || []).map(m => ({ month: m.month, complete: !!m.complete })), balances: nBal, netWorthPoints: nNW,
-    coverage: C ? { transactionsFrom: C.transactionsFrom || null, transactionsThrough: C.transactionsThrough || null, pulledAt: (relabel && was.coverage ? was.coverage.pulledAt : C.pulledAt) || null, pendingCount: C.pendingCount || 0, uncategorized: C.uncategorized || null, pending: C.pending || [], connections: C.connections || [], moves: C.moves || [], arriving: C.arriving || [] } : null,
+    coverage: C ? Object.assign((C.openingsUnread || []).length ? { openingsUnread: C.openingsUnread } : {}, { transactionsFrom: C.transactionsFrom || null, transactionsThrough: C.transactionsThrough || null, pulledAt: (relabel && was.coverage ? was.coverage.pulledAt : C.pulledAt) || null, pendingCount: C.pendingCount || 0, uncategorized: C.uncategorized || null, pending: C.pending || [], connections: C.connections || [], moves: C.moves || [], arriving: C.arriving || [] }) : null,
     dailyRows: nDaily,
     interestByMonth: Object.assign({}, prevInterest, S.interestByMonth || {}),
     incomeByMonth: Object.assign(Object.fromEntries(Object.entries(prevIncome).filter(([m]) => !(C && C.transactionsFrom) || m < C.transactionsFrom.slice(0, 7))), S.incomeByMonth || {}),

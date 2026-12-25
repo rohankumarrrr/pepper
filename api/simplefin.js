@@ -17,6 +17,7 @@ const fail = (code, status, message) => Object.assign(new Error(message), { code
 const BAD_TOKEN = 'That isn\'t a SimpleFIN setup token. Copy the whole token from SimpleFIN Bridge and paste it again.';
 const CLAIMED = 'SimpleFIN says that setup token was already used or doesn\'t exist. If you didn\'t use it yourself, someone else may have: disable it at SimpleFIN Bridge and make a new one.';
 const REVOKED = 'SimpleFIN refused Pepper\'s access: it was disabled or revoked. Make a new setup token at SimpleFIN Bridge and connect it on Accounts.';
+const LOCKED = 'Pepper can\'t open the SimpleFIN access it saved, so it stopped asking. Make a new setup token at SimpleFIN Bridge, then use Replace token under Connections. What SimpleFIN sent before stays.';
 const NOT_A_LIST = 'SimpleFIN answered with something that isn\'t its account list.';
 const UNPAID = 'SimpleFIN says the subscription needs paying before it sends more.';
 
@@ -54,12 +55,18 @@ async function stored(store) {
   if (text != null && !kept) throw unreadable('what SimpleFIN sent');
   return kept;
 }
+const about = (errors, id, conn) => errors.filter(e => e.account_id === id || (!!e.conn_id && e.conn_id === conn)), aboutNone = errors => errors.filter(e => !e.account_id && !e.conn_id);
+function withDropped(kept) {
+  const last = kept.last || { ok: false, errors: [] };
+  const dropped = ([id, a]) => a.dropped || (last.ok && a.seen !== kept.lastOkAt && !about(last.errors, id, a.conn).length && !aboutNone(last.errors).length);
+  return Object.assign({}, kept, { accounts: Object.fromEntries(Object.entries(kept.accounts || {}).map(([id, a]) => [id, dropped([id, a]) ? Object.assign({}, a, { dropped: true }) : a])) });
+}
 async function connect(store, secret, setupToken, o) {
   await stored(store);
   const now = (o && o.now) || new Date(), url = await claim(setupToken, (o && o.fetchImpl) || fetch), conn = crypto.randomUUID(), at = now.toISOString();
   const kept = await stored(store);
   await store.putBlob(K.sfAccess, await CN.seal(secret, { url, conn, at }));
-  await store.putBlob(K.sfRead, JSON.stringify(kept ? Object.assign({}, kept, { conn, last: null, gone: false }) : freshRead(conn, at, o && o.timeZone)));
+  await store.putBlob(K.sfRead, JSON.stringify(kept ? Object.assign(withDropped(kept), { conn, last: null, gone: false }) : freshRead(conn, at, o && o.timeZone)));
 }
 async function disconnect(store) {
   await stored(store);
@@ -68,10 +75,12 @@ async function disconnect(store) {
   if (kept) await store.putBlob(K.sfRead, JSON.stringify(Object.assign(kept, { gone: true })));
 }
 async function accessIn(store, secret) {
-  if (!secret) return null;
-  const o = await CN.unseal(secret, await store.getBlob(K.sfAccess)), a = o && o.url ? accessOf(o.url) : null;
-  return a ? Object.assign(a, { conn: o.conn, at: o.at }) : null;
+  const text = secret ? await store.getBlob(K.sfAccess) : null;
+  if (text == null) return null;
+  const o = await CN.unseal(secret, text), a = o && o.url ? accessOf(o.url) : null;
+  return a ? Object.assign(a, { conn: o.conn, at: o.at }) : { locked: true };
 }
+const lockedOut = kept => Object.assign(withDropped(kept || {}), { gone: false, last: { at: ((kept || {}).last || {}).at || null, ok: false, errors: [{ code: 'gen.auth', msg: LOCKED }] } });
 
 function due(asked, now, pressed, firstForAccess) {
   const t = now.getTime(), kept = (asked || []).map(Date.parse).filter(x => t - x < DAY_MS && x <= t).sort((a, b) => a - b);
@@ -122,12 +131,11 @@ async function fetchAccounts(access, start, fetchImpl) {
 }
 
 const failing = errors => errors.some(e => /^gen\./.test(e.code) && e.code !== 'gen.api');
-const names = (errors, id, conn) => errors.some(e => e.account_id === id || (!!e.conn_id && e.conn_id === conn));
 function merge(prev, got, o) {
   const failed = !(got.status >= 200 && got.status < 300) || failing(got.errors), cut = addDays(o.readDay, -KEEP_DAYS), accounts = {};
-  Object.assign(accounts, prev.accounts || {});
+  Object.assign(accounts, withDropped(prev).accounts);
   for (const a of got.accounts) {
-    const was = (prev.accounts || {})[a.id] || {}, clean = !failed && !names(got.errors, a.id, a.conn), rows = {};
+    const was = (prev.accounts || {})[a.id] || {}, clean = !failed && !about(got.errors, a.id, a.conn).length, rows = {};
     for (const [k, r] of Object.entries(was.rows || {})) if (r.date >= cut && !(clean && r.date >= o.start)) rows[k] = r;
     for (const t of a.transactions) rows[t.id] = { id: t.id, date: t.posted ? utcDay(t.posted * 1000) : t.transacted ? utcDay(t.transacted * 1000) : o.readDay, amount: t.amount, description: t.description, pending: t.pending };
     const days = Object.fromEntries(Object.entries(was.days || {}).filter(([d]) => d >= cut));
@@ -143,9 +151,9 @@ function merge(prev, got, o) {
 
 async function read(store, secret, o) {
   const now = o.now || new Date(), kept = await stored(store), idle = { read: kept, asked: false, refused: null, next: null };
-  if (o.ask === false) return idle;
   const access = await accessIn(store, secret);
-  if (!access) return idle;
+  if (access && access.locked) return Object.assign(idle, { read: lockedOut(kept), refused: 'locked' });
+  if (o.ask === false || !access) return idle;
   const d = due(await askedLately(store, now), now, !!o.pressed, !kept || kept.conn !== access.conn || !kept.last);
   if (!d.ask) return Object.assign(idle, { refused: d.why, next: d.next });
   await store.putBlob(K.sfAsked, JSON.stringify(d.kept.concat(now.toISOString())));
@@ -173,17 +181,17 @@ function withSimplefin(st, rd, today) {
   if (!rd || !(rd.last || rd.gone)) return found;
   const last = rd.last || { ok: true, errors: [], at: rd.lastOkAt };
   const plaidBanks = Object.values(st.items || {}).filter(i => !i.removed).map(i => i.institution).filter(Boolean), plaidRe = LB.ownBanks(plaidBanks), plaidRows = Object.values(st.transactions || {});
-  const already = new Set();
-  for (const [id, a] of Object.entries(rd.accounts || {})) {
-    const errs = last.errors.filter(e => e.account_id === id || (!!e.conn_id && e.conn_id === a.conn)), unnamed = last.errors.filter(e => !e.account_id && !e.conn_id), left = last.ok && a.seen !== rd.lastOkAt;
+  const already = new Set(), unnamed = aboutNone(last.errors);
+  for (const [id, a] of Object.entries(withDropped(Object.assign({}, rd, { last })).accounts)) {
+    const errs = about(last.errors, id, a.conn), unlisted = last.ok && a.seen !== rd.lastOkAt;
     if (!a.seen) continue;
     const C = (rd.connections || {})[a.conn] || {}, bank = C.name || 'SimpleFIN';
-    if (left && !errs.length && !unnamed.length) {
+    if (a.dropped) {
       if (Date.parse(last.at) - Date.parse(a.seen) < UNLISTED_NOTE_DAYS * DAY_MS) found.notes.push(`SimpleFIN no longer lists ${a.name || 'an account'} at ${bank}, so Pepper stopped counting it.`);
       continue;
     }
     if (plaidRe && plaidRe.test(`${C.name || ''} ${C.org || ''}`)) { already.add(bank); continue; }
-    const fresh = rd.gone || (last.ok && !left && !errs.length), said = fresh ? [] : errs.length ? errs : unnamed.length ? unnamed : last.errors;
+    const fresh = rd.gone || (last.ok && !unlisted && !errs.length), said = fresh ? [] : errs.length ? errs : unnamed.length ? unnamed : last.errors;
     if (!fresh) found.notes.push(`SimpleFIN couldn't read ${bank}${said.some(e => e.msg) ? ` (${said.map(e => e.msg).filter(Boolean).join(' ')})` : ''}, so Pepper shows what it last sent, from ${label(Object.keys(a.days || {}).sort().pop())}.`);
     const credit = !/check|saving/i.test(a.name) && (CARD.test(a.name) || [a.balance].concat(Object.values(a.days || {})).some(v => v < 0)), pid = accountId(id), iid = itemId(a.conn), ownRe = LB.ownBanks(plaidBanks), sign = credit ? -1 : 1;
     out.items[iid] = { via: 'simplefin', institution: bank, institution_id: null, added: rd.connectedAt, syncedAt: last.at, historyDone: true, lastTransactionsUpdate: a.balanceAt, removed: !!rd.gone, error: !fresh && CN.signsIn(last, said) ? 'ITEM_LOGIN_REQUIRED' : null };

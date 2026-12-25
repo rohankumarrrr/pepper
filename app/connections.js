@@ -41,6 +41,7 @@ async function openPlaid(o) {
 const clock = iso => new Date(iso).toLocaleTimeString('en-US', { hour: 'numeric', minute: '2-digit' });
 function simplefinRead(r, name) {
   if (r.asked) return (r.errors || []).length ? `SimpleFIN answered with a problem: ${r.errors.join(' ')}` : `Read SimpleFIN just now. It has what ${name} last sent it; the bank’s newest rows can take a day or two to reach it.`;
+  if (r.refused === 'locked') return r.errors.join(' ');
   if (r.refused === 'cap') return `SimpleFIN has been asked as often as it allows today, so this is what it last said. Pepper reads it again after ${clock(r.next)}.`;
   return `Pepper read SimpleFIN a few minutes ago, so this is what it last said. It reads it again after ${clock(r.next)}.`;
 }

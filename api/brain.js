@@ -17,7 +17,7 @@ const A = require('../importers/plaid/adapt.js');
 const AC = require('../importers/plaid/accounts.js');
 const Starter = require('./starter.js');
 const { ASKS_BANKS } = require('./pulls.js');
-const { BLOB_KEYS: K, objectIn, unreadable } = require('./blobs.js');
+const { BLOB_KEYS: K, RECORDS, objectIn, unreadable } = require('./blobs.js');
 
 const ROOT = '/pepper';
 const SERIES_KEY = { daily: r => r.date + '|' + r.key, actuals: r => r.month + '|' + r.cat, balances: r => r.date + '|' + r.account, netWorth: r => r.date, transactions: r => r.id };
@@ -75,6 +75,7 @@ function whatIsIn(keys) {
 }
 async function loadPlaid(store) {
   const parts = await store.getBlobs(K.store), read = Object.fromEntries(Object.entries(parts).map(([k, t]) => [k, objectIn(t)])), broken = Object.keys(parts).filter(k => !read[k]);
+  if (Object.keys(parts).length && !(K.storeState in parts)) broken.push(K.storeState);
   if (broken.length) throw unreadable(whatIsIn(broken));
   const st = Object.assign(SYNC.emptyStore(), read[K.storeState], { removed: read[K.storeRemoved] || {}, transactions: Object.assign({}, ...Object.keys(read).filter(isYear).map(k => read[k])) });
   return { st, save: (now, today) => savePlaid(store, now, parts, today) };
@@ -158,6 +159,10 @@ async function ready(store, plaid) {
 
 const pullsNow = async (store, needs) => (needs === 'bank' && !(await store.getBlob(K.sfAccess)) ? null : API.pullsOf(await store.lastPull()));
 
+async function recordsUnread(store) {
+  const texts = await Promise.all(Object.keys(RECORDS).map(async k => [k, await store.getBlob(k)]));
+  return texts.filter(([, t]) => t != null && !objectIn(t)).map(([k]) => k);
+}
 const LOCAL_DOCS = { review: d => JSON.stringify(Object.assign({}, d, { at: null })), connections: CN.sameConnections, rewards: RW.sameRows, logos: LG.sameLogos };
 async function pull(ctx) {
   const store = ctx.store, now = ctx.now || new Date(), today = dayIn(ctx.timeZone, now), nowISO = now.toISOString();
@@ -183,7 +188,7 @@ async function pull(ctx) {
     throw Object.assign(new Error(why ? `Plaid couldn't read your bank yet: ${why}` : 'Your bank hasn\'t sent anything yet. Pepper tries again in a few minutes.'), { code: 'empty_store' });
   }
 
-  const co = await checkout(store), changed = new Set(), choreNotes = [];
+  const co = await checkout(store), changed = new Set(), choreNotes = [], unreadRecords = await recordsUnread(store);
   let summary, extra, purchases, unchanged = false, out, logosNow = null, accountsNow = null, sfReport = null;
   IO.use({ fs: co.fs, root: ROOT });
   try {
@@ -209,7 +214,8 @@ async function pull(ctx) {
     for (const L of ledgerAccounts.filter(a => a.addedOn === today)) summary.notes.push(`${L.name} is new, so Pepper added it to Accounts.`);
     for (const name of kept.skipped) summary.notes.push(`Pepper doesn't know what kind of account ${name} is, so it isn't counted.`);
     if (arriving.length) summary.notes.push(`${arriving.join(', ')}: older transactions are still arriving from Plaid.`);
-    summary.notes.push(...sf.notes);
+    summary.notes.push(...sf.notes, ...unreadRecords.map(k => RECORDS[k]));
+    if (unreadRecords.includes(K.openings)) summary.coverage.openingsUnread = summary.openings.filter(o => o.accounts).map(o => o.period);
     const sfOn = sfr.read && !sfr.read.gone;
     sfReport = sfOn ? { asked: sfr.asked, refused: sfr.refused, next: sfr.next, ok: sfr.read.last ? sfr.read.last.ok : null, errors: sfErrors(sfr.read).map(e => e.msg), inUse: sf.banks } : null;
     purchases = SUM.purchasesFrom({ today, accounts: input.accounts, transactions: input.transactions, catMap: input.catMap, ledgerAccounts });
@@ -246,9 +252,9 @@ async function pull(ctx) {
     catch (e) { choreNotes.push(`clearing old logos failed: ${e.message}`); }
   }
   const io = choreIO(store, today, changed, choreNotes), sum = {};
-  try { sum.matched = await CH.matchPurchases(purchases, co.docs, io); } catch (e) { choreNotes.push(`matching planned purchases failed: ${e.message}`); }
+  if (!unreadRecords.includes(K.matched)) try { sum.matched = await CH.matchPurchases(purchases, co.docs, io); } catch (e) { choreNotes.push(`matching planned purchases failed: ${e.message}`); }
   try { sum.paid = await CH.markClaimedPayments(purchases, io); } catch (e) { choreNotes.push(`marking claimed payments failed: ${e.message}`); }
-  try {
+  if (!unreadRecords.length) try {
     const tried = await store.getBlob(K.replan), due = CH.replanDue(now.getTime(), tried, ctx.timeZone);
     if (due) { sum.replan = await CH.replanToday(due, io); await store.putBlob(K.replan, due); }
   } catch (e) { choreNotes.push(`the daily re-plan failed (it tries again at the next pull): ${e.message}`); }
