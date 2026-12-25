@@ -789,7 +789,9 @@ async function loadShared() {
   try {
     const r = await fetch('/api/hub', { cache: 'no-store' });
     if (!r.ok) throw new Error(`hub: ${r.status}`);
-    const H = await r.json(), found = sharedFrom(H);
+    const H = await r.json();
+    if (!!H.demo !== window.Kit.demo.on) { location.reload(); throw new Error('Demo mode was switched in another window'); }
+    const found = sharedFrom(H);
     showArchived(H.docs.decisions || []);
     return found;
   } catch (e) { throw Object.assign(new Error(e.message), { unread: 'shared' }); }

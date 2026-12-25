@@ -17,7 +17,7 @@ async function checkSignIn() {
 }
 async function call(url, opts) {
   try { return await fetch(url, opts); } catch (e) {
-    const out = await checkSignIn();
+    const gaveUp = !!(opts && opts.signal && opts.signal.aborted), out = !gaveUp && await checkSignIn();
     throw Object.assign(new Error(out ? SIGNED_OUT : 'Couldn’t reach Pepper. Check your connection and try again.'), { code: out ? 'signedOut' : 'offline' });
   }
 }
@@ -26,23 +26,25 @@ async function get(key) {
   if (!r.ok) throw new Error(`${key}: ${r.status}`);
   return /json/.test(r.headers.get('content-type') || '') ? r.json() : r.text();
 }
-const ownWrites = new Map(), unwritten = new Map();
-let changes = 0, loads = 0, said = ['loading'];
+const held = new window.HubSync.Held(), unwritten = new Map();
+let saving = 0, changes = 0, loads = 0, said = ['loading'];
 function changed(key) { unwritten.set(key, { failed: null }); setStatus('saving'); }
 async function put(key, data, headers) {
   const text = typeof data === 'string', change = unwritten.get(key);
-  ownWrites.set(key, Date.now());
+  saving++;
   try {
-    const r = await call('/api/data/' + key, {
-      method: 'PUT', body: text ? data : JSON.stringify(data, null, 2),
-      headers: Object.assign({ 'content-type': text ? 'text/markdown' : 'application/json' }, headers || {}),
-    });
-    if (r.status === 409) { const e = new Error('conflict'); e.code = 'conflict'; throw e; }
+    const r = await call('/api/data/' + key, { method: 'PUT', body: text ? data : JSON.stringify(data, null, 2), headers: Object.assign({ 'content-type': text ? 'text/markdown' : 'application/json' }, headers || {}) });
+    if (r.status === 409) { scheduleReload(); const e = new Error('conflict'); e.code = 'conflict'; throw e; }
     if (!r.ok) throw new Error('Save failed: ' + r.status);
     if (unwritten.get(key) === change) unwritten.delete(key);
-    return r.json();
+    const out = await r.json();
+    saveLanded(out.at);
+    return out;
   } catch (e) { if (change) change.failed = e.code === 'conflict' ? 'conflict' : 'error'; throw e; }
+  finally { saving--; }
 }
+function saveLanded(at) { held.hear(at); if (held.due()) catchUpSoon(); }
+if (window.ReviewCard) window.ReviewCard.onSaved = saveLanded;
 
 const S = {
   decisions: [], plans: {}, planDocs: {}, models: {}, me: {}, accounts: { accounts: [], buckets: {} }, balances: [], netWorth: [],
@@ -191,11 +193,8 @@ async function boot() {
   buildTabs();
   pullToRefresh();
   setStatus('loading');
-  if (window.ReviewCard) window.ReviewCard.onSaved = () => { if (!S.live) setTimeout(scheduleReload, 1500); };
   await loadAll();
-  S.day = todayStr();
   setStatus('ready');
-  route();
   readWaiting();
   connectLive();
   autoPull();
@@ -206,18 +205,51 @@ async function readHub() {
   window.pepperHub = null;
   const r = (early && (await early.catch(() => null))) || (await call('/api/hub', { cache: 'no-store' }));
   if (!r.ok) throw new Error(`Pepper's data: ${r.status}`);
-  return r.json();
+  return inThisMode(await r.json());
 }
-async function loadAll() {
-  const before = changes, waiting = [...unwritten.values()].some(x => !x.failed);
-  loads++;
-  showStatus();
+function inThisMode(answer) {
+  if (!!answer.demo === window.Kit.demo.on) return answer;
+  location.reload();
+  throw new Error(`Demo mode was turned ${answer.demo ? 'on' : 'off'} in another window`);
+}
+const ANSWER_MS = 20000, BODY_MS = 120000;
+async function askHub(query) {
+  const stop = new AbortController();
+  let t = setTimeout(() => stop.abort(), ANSWER_MS);
   try {
-    const H = await readHub();
-    if (S.hubDocs && (waiting || changes !== before)) scheduleReload(); else build(H);
-  } finally { loads--; showStatus(); }
+    const r = await call('/api/hub' + query, { cache: 'no-store', signal: stop.signal });
+    clearTimeout(t);
+    t = setTimeout(() => stop.abort(), BODY_MS);
+    if (!r.ok) throw new Error(`Pepper's data: ${r.status}`);
+    return inThisMode(await r.json().catch(() => { throw new Error('The answer was cut off'); }));
+  } finally { clearTimeout(t); }
 }
-function build(H) {
+async function readLatest() {
+  const asked = held.ask();
+  try { if (!held.take(held.payload ? await askHub(asked.query) : await readHub())) held.take(await askHub('')); } catch (e) { asked.failed(); throw e; }
+}
+let turn = Promise.resolve();
+const inTurn = job => { const mine = turn.then(job); turn = mine.catch(() => {}); return mine; };
+async function loadAll() {
+  const before = changes;
+  try {
+    await reading(async () => { await readLatest(); draw(() => editWaits() || changes !== before); });
+    synced();
+    if (held.due()) catchUpSoon();
+  } catch (e) { if (S.syncedAt && held.due()) missed(e); throw e; }
+}
+async function reading(job, quiet) {
+  if (!quiet) { loads++; showStatus(); }
+  try { await inTurn(job); } finally { if (!quiet) { loads--; showStatus(); } }
+}
+function draw(unless) {
+  if (unless()) return;
+  rebuild(held.fresh());
+  held.drew();
+  S.day = todayStr();
+  route();
+}
+function rebuild(H) {
   const docs = H.docs;
   S.hubDocs = docs;
   for (const d of docs.decisions) {
@@ -247,34 +279,77 @@ function agoLabel(iso) {
 function syncNote() {
   const li = S.lastImport, checked = S.checkedAt && (!li || !li.importedAt || S.checkedAt > Date.parse(li.importedAt)) ? new Date(S.checkedAt).toISOString() : null;
   const t = li && li.importedAt ? `Last new data ${timeLabel(li.importedAt)}${checked ? `; checked your banks ${timeLabel(checked)}` : ''}${li.coverage && li.coverage.transactionsThrough ? `; transactions through ${dateLabel(li.coverage.transactionsThrough)}` : ''}. Pepper checks when you open it and every 30 minutes, reading what Plaid last fetched from your banks; Refresh asks them for anything newer.` : S.needs ? 'No banks connected yet' : 'Not refreshed yet';
-  $$('[data-refresh]').forEach(b => { b.title = t; });
+  const behind = S.behind ? `Pepper couldn’t load its latest changes (${S.behind.replace(/\.$/, '')}). It keeps trying. ` : '';
+  $$('[data-refresh]').forEach(b => { b.title = behind + t; });
   const st = $('#save-status'), n = $('#sync-note');
-  const sync = st && /^(ready|saved)$/.test(st.dataset.s) && !S.pulling ? (S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
+  const sync = st && /^(ready|saved)$/.test(st.dataset.s) ? (behind ? 'behind' : S.pulling ? '' : S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
   if (st) {
     if (sync) st.dataset.sync = sync; else delete st.dataset.sync;
-    const said = sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
+    const said = sync === 'behind' ? 'Not up to date' : sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
     if (st.textContent !== said) st.textContent = said;
   }
   if (!n) return;
   const when = li && li.importedAt ? agoLabel(checked || li.importedAt) : null;
   const never = S.needs ? 'No banks connected yet' : 'Not refreshed yet';
-  n.textContent = S.pulling ? 'Checking your banks…'
+  n.textContent = behind ? `Trying again · as of ${agoLabel(S.syncedAt)}` : S.pulling ? 'Checking your banks…'
     : S.pullError ? (sync ? (li && li.importedAt ? `As of ${agoLabel(li.importedAt)}` : never) : 'Refresh failed')
     : when ? `Refreshed ${when}` : never;
-  n.title = S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
+  n.title = behind ? behind + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
   if (st) st.title = sync ? n.title : '';
 }
 setInterval(syncNote, 60000);
 
-let liveLastInput = 0, reloadT = null;
+let liveLastInput = 0, catchUpT = null, misses = 0;
 ['input', 'keydown', 'pointerdown'].forEach(t => addEventListener(t, () => { liveLastInput = Date.now(); }, true));
-const busyTyping = () => { const a = document.activeElement; return Date.now() - liveLastInput < 3000 && a && /^(INPUT|TEXTAREA|SELECT)$/.test(a.tagName); };
-function scheduleReload() {
-  clearTimeout(reloadT);
-  reloadT = setTimeout(async () => {
-    if (busyTyping() || refreshingNow || ($('#save-status') || {}).dataset?.s === 'saving') return scheduleReload();
-    try { await loadAll(); route(); } catch (e) {  }
-  }, 400);
+const IN_A_FIELD_MS = 60000, JUST_PRESSED_MS = 3000;
+const busyTyping = () => { const a = document.activeElement; return !!a && a.matches('input, textarea, select, [contenteditable="true"]') && Date.now() - liveLastInput < (a.matches(`${TYPED}, select`) ? IN_A_FIELD_MS : JUST_PRESSED_MS); };
+const BURST_MS = 60, BUSY_MS = 400, RETRY_MS = 1000, RETRY_MAX_MS = 60000, MISSES_FOR_BAR = 3;
+function catchUpSoon(ms) { clearTimeout(catchUpT); catchUpT = setTimeout(() => catchUp(), ms === undefined ? BURST_MS : ms); }
+const editWaits = () => [...unwritten.values()].some(x => !x.failed);
+const filing = () => !!window.ReviewCard && window.ReviewCard.saving();
+const busy = () => busyTyping() || refreshingNow || saving > 0 || filing() || editWaits() || $('#save-status').dataset.s === 'saving';
+const newDay = () => !!S.day && S.day !== todayStr();
+const due = () => held.due() || newDay();
+async function catchUp(quiet) {
+  if (document.visibilityState === 'hidden' || !due()) return;
+  if (busy()) { catchUpSoon(BUSY_MS); return; }
+  const turned = newDay(), before = changes;
+  try {
+    await reading(async () => {
+      if (!due()) return;
+      await readLatest();
+      if (held.undrawn || newDay()) draw(() => busy() || changes !== before);
+      synced();
+    }, quiet);
+  } catch (e) {
+    if (due()) missed(e); else { synced(); console.error(e); }
+    return;
+  }
+  if (due()) catchUpSoon(busy() ? BUSY_MS : BURST_MS);
+  else if (turned) autoPull();
+}
+function scheduleReload() { held.doubt(); catchUpSoon(); }
+function synced() {
+  S.syncedAt = Date.now(); misses = 0;
+  if (!S.behind) return;
+  S.behind = null;
+  const bar = $('#behind-bar');
+  if (bar) bar.remove();
+  syncNote();
+}
+function missed(e) {
+  S.behind = e.message; misses++;
+  syncNote();
+  if (misses >= MISSES_FOR_BAR) showBehind();
+  if (e.code !== 'signedOut') catchUpSoon(Math.min(RETRY_MS * 2 ** (misses - 1), RETRY_MAX_MS));
+}
+function showBehind() {
+  if (signedOut || $('#behind-bar')) return;
+  const bar = document.createElement('div');
+  bar.id = 'behind-bar'; bar.className = 'update-bar'; bar.setAttribute('role', 'status');
+  bar.innerHTML = '<span>Pepper couldn’t load its latest changes, so this page may be out of date.</span><button type="button" class="btn sm pri">Try again</button>';
+  bar.querySelector('button').addEventListener('click', () => catchUpSoon(0));
+  $('#main').prepend(bar);
 }
 function showUpdate() {
   if ($('#update-bar')) return;
@@ -292,31 +367,50 @@ function showSignIn() {
   bar.querySelector('button').addEventListener('click', () => location.reload());
   $('#main').prepend(bar);
 }
+const PING_MS = 20000, PONG_MS = 10000, UNCONFIRMED_MS = 30000, ASK_EVERY_MS = 180000;
+let ping = () => {};
+setInterval(() => {
+  if (document.visibilityState === 'hidden') return;
+  ping();
+  if (!misses && Date.now() - S.syncedAt >= ASK_EVERY_MS) { held.doubt(); catchUp(true); }
+}, PING_MS);
 function connectLive() {
   let retry = 500;
   (function open() {
-    let ws, opened = false;
+    let ws, opened = false, over = false, pongT = null;
+    const closed = () => {
+      if (over) return;
+      over = true; S.live = false; clearTimeout(pongT);
+      if (!opened) { checkSignIn(); if (!misses && Date.now() - S.syncedAt > UNCONFIRMED_MS) scheduleReload(); }
+      setTimeout(open, retry = Math.min(retry * 2, 10000));
+    };
+    const confirmed = () => { if (held.due()) catchUpSoon(); else synced(); };
     try { ws = new WebSocket(`${location.protocol === 'https:' ? 'wss' : 'ws'}://${location.host}/__live`); } catch (e) { return; }
     ws.onopen = () => { retry = 500; opened = true; S.live = true; };
+    ping = () => { if (!opened || over) return; ws.send('ping'); clearTimeout(pongT); pongT = setTimeout(() => { closed(); ws.close(); }, PONG_MS); };
     ws.onmessage = e => {
+      if (over) return;
+      clearTimeout(pongT);
+      if (e.data === 'pong') return;
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.t === 'hello') {
-        S.checkedAt = m.checkedAt; syncNote();
+        S.checkedAt = m.checkedAt; S.pulling = !!m.running; syncNote();
         if (m.version) { if (!S.version) S.version = m.version; else if (m.version !== S.version) showUpdate(); }
+        held.hear(m.at, m.version); confirmed();
       }
       if (m.t === 'pull') {
         S.pulling = m.state === 'running';
         S.pullError = m.state === 'error' ? m.message : null;
         if (m.checkedAt) S.checkedAt = m.checkedAt;
         syncNote();
+        if (m.state !== 'running') { held.hear(m.at); confirmed(); }
       }
-      if (m.t === 'data' && S.decisions) {
-        const theirs = (m.keys || []).filter(k => !(Date.now() - (ownWrites.get(k) || 0) < 3000));
-        if (theirs.includes('agent-writes')) readWaiting();
-        if (theirs.length) scheduleReload();
+      if (m.t === 'data') {
+        if ((m.keys || []).includes('agent-writes')) readWaiting();
+        held.hear(m.at); confirmed();
       }
     };
-    ws.onclose = () => { S.live = false; if (!opened) checkSignIn(); setTimeout(open, retry = Math.min(retry * 2, 10000)); };
+    ws.onclose = closed;
   })();
 }
 const autoPull = () => fetch('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' })
@@ -327,15 +421,11 @@ function setNeeds(needs) {
   syncNote();
   if (S.day && !busyTyping() && ['home', 'setup', 'accounts'].includes(S.view)) route();
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') autoPull(); });
-setInterval(() => {
-  if (!S.decisions || S.day === todayStr()) return;
-  S.day = todayStr();
-  for (const d of S.decisions) simulateDecision(d.id);
-  refreshPlannedPeriods();
-  if (!busyTyping()) route();
-  autoPull();
-}, 60 * 1000);
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoPull(); checkNow(); } });
+function checkNow() { held.doubt(); catchUpSoon(0); }
+addEventListener('online', checkNow);
+addEventListener('pageshow', e => { if (e.persisted) checkNow(); });
+setInterval(() => { if (newDay()) catchUpSoon(0); }, 60 * 1000);
 async function refreshBanks() {
   if (refreshingNow) return;
   refreshingNow = true;
@@ -347,7 +437,6 @@ async function refreshBanks() {
     if (out.error === 'not_set_up') { setNeeds(out.needs); setStatus('ready'); location.hash = 'setup'; return; }
     if (!r.ok) throw new Error(out.error === 'running' ? 'A refresh is already running.' : out.message || `Refresh failed (${r.status}).`);
     await loadAll();
-    route();
     const odd = (out.notes || []).filter(n => /doesn.t know|doesn.t have|needs attention|no connection has|more than one|no line of their own/.test(n));
     const banks = out.banks || null, refused = banks && banks.refused.length && !banks.asked.length ? banks.refused[0] : null;
     setStatus(odd.length ? 'error' : 'saved', odd.length ? `Refreshed, but check: ${odd[0]}` : refused ? `Refreshed with what Plaid last had: it wouldn’t fetch from your banks on demand (${refused.code})` : `Refreshed: transactions through ${dateLabel(out.through)}${out.plaid && out.plaid.added ? `, ${out.plaid.added} new` : ''}`);
@@ -501,7 +590,7 @@ function pageCtx(arg, sub) {
   const flowModel = id => whileUnchanged(`flow:${id}`, () => flowModelOrNull(id));
   const summary = () => (bs === undefined ? (bs = window.BudgetPage ? window.BudgetPage.summary(Object.assign(budgetCtx(), { bankRun: () => PS.bankRun(S, flowModel) })) : null) : bs);
   return {
-    S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, categories: CATS(), labels: Object.fromEntries(CATS()),
+    S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, at: held.payload && held.payload.at, categories: CATS(), labels: Object.fromEntries(CATS()),
     summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
     netWorth: netWorthNow, nwPoints,
     syncTaxEvents, editTax, saveTax,
@@ -514,7 +603,6 @@ function pageCtx(arg, sub) {
         const said = await window.ConnectionsCard.refresh(cid, (c && c.institution) || 'the bank');
         try { await loadAll(); } catch (e) { setStatus('error', e.message); return; }
         setStatus('saved', said);
-        route();
         return;
       }
       if (act === 'filed' && S.taxYear) {
@@ -536,7 +624,7 @@ function pageCtx(arg, sub) {
     flowCtx: (id, tab) => flowCtx(id, S.decisions.find(x => x.id === id), tab || 'overview'),
     get, put, call, setStatus, changed, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
     checkSetup: async () => { const r = await call('/api/refresh', { cache: 'no-store' }); setNeeds((await r.json()).needs || null); },
-    reload: async () => { await loadAll(); route(); }, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
+    reload: loadAll, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
     rerender: () => route(),
   };
 }
@@ -566,30 +654,16 @@ const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${Stri
 function budgetCtx() {
   return { doc: S.periods, daily: S.daily, balances: S.balances, accounts: S.accounts, categories: CATS(), lastImport: S.lastImport, today: todayStr(), put, setStatus, changed, setSub, actions: $('#page-actions'), refresh: refreshBanks,
     costSources, goal: PS.planGoal(S),
-    events: S.events, eventsDoc: S.eventsDoc, path: S.path, onEventsChanged: resyncEvents, deposits: S.deposits, actuals: S.actuals, bills: S.bills, transactions: S.transactions,
+    events: S.events, eventsDoc: S.eventsDoc, path: S.path, deposits: S.deposits, actuals: S.actuals, bills: S.bills, transactions: S.transactions,
     openingFor: day => PS.openingFor(S, PS.netWorthTimeline(S), day),
     bankRun: () => PS.bankRun(S, flowModelOrNull) };
 }
-function resyncEvents() {
-  S.events = PS.planEvents(S);
-  S.reminders = S.eventsDoc.plan.reminders || [];
-  for (const d of S.decisions) { if (S.models[d.id].flow) continue; S.plans[d.id] = PS.withShared(S, d, S.plans[d.id], S.models[d.id].defaults); simulateDecision(d.id); }
-  refreshPlannedPeriods();
-}
-
 function plannedCtx() {
   return { list: S.expenses, get, put, setStatus, setSub, setTitle: t => { $('#page-title').textContent = t; }, actions: $('#page-actions'), panel,
     today: todayStr(), daily: S.daily, transactions: S.transactions, assumptions: S.assumptions,
     rewards: S.rewardsDoc && ((S.rewardsDoc.programs || []).length || (S.rewardsDoc.credits || []).length) ? { doc: S.rewardsDoc, rows: S.rewardsRows, accounts: (S.accounts && S.accounts.accounts) || [] } : null,
     categories: CATS().concat([...new Set((S.daily || []).map(r => r.key).filter(k => /^events\//.test(k)))].sort().map(k => [k, `${k.slice(7)} (event)`])),
-    afterSave: async () => {
-      ownWrites.set('plans/events', Date.now()); ownWrites.set('expenses', Date.now());
-      try {
-        const [list, ev] = await Promise.all([get('expenses'), get('plans/events')]);
-        S.expenses = Array.isArray(list) ? list : S.expenses;
-        if (ev && ev.plan) { S.eventsDoc = ev; resyncEvents(); }
-      } catch (e) {  }
-    } };
+    afterSave: () => catchUp() };
 }
 
 const flowModelOrNull = id => { try { return PS.flowModel(S, id); } catch (e) { return null; } };
@@ -606,8 +680,7 @@ function flowCtx(id, d, tab) {
         try {
           const r = await fetch(`/api/simulations/${id}`, { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ meta: { decided: key }, today: todayStr() }) });
           if (!r.ok) throw new Error(String(r.status));
-          ownWrites.set('decisions', Date.now());
-          await loadAll(); setStatus('saved'); route();
+          await loadAll(); setStatus('saved');
         } catch (e) { setStatus('error'); }
       },
   };
@@ -687,9 +760,7 @@ async function applyTaxToPlan(result, quiet) {
     T.applyLedgerEvents(doc.plan, result, { applies: 'all', source: `taxes/${S.taxYear}` });
     doc.savedAt = new Date().toISOString();
     await put('plans/events', doc, base ? { 'if-match': base } : {});
-    await loadAll();
-    if (!quiet) setStatus('saved', 'Plan updated.');
-    route();
+    if (!quiet) { await loadAll(); setStatus('saved', 'Plan updated.'); }
   } catch (e) { if (!quiet) setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
 }
 

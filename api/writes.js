@@ -1,6 +1,7 @@
 'use strict';
 const { spec } = require('./keys.js');
 const { stamp } = require('./clock.js');
+const JR = require('./journal.js');
 
 const EXPIRE_DAYS = 14, RECENT_DAYS = 7, PER_HOUR = 60;
 const now = stamp;
@@ -58,7 +59,7 @@ class Writes {
       if (!r) throw bad(`Pepper no longer has the version of ${k.key} this change replaced.`);
       bodies[k.key] = r.body;
     }
-    const at = now(), stmts = [];
+    const at = now(), stmts = [JR.stamp(this.db, c.keys.map(k => k.key))];
     for (const k of c.keys) {
       stmts.push(this.db.prepare('INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key = ?1').bind(k.key));
       if (k.before === null) { stmts.push(this.db.prepare('DELETE FROM docs WHERE key = ?1').bind(k.key)); continue; }

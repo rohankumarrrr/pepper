@@ -2,7 +2,8 @@
 const Ex = require('../core/expenses.js');
 const Ev = require('../core/events.js');
 const Tax = require('../core/tax.js');
-const { saveIfAsRead } = require('./stores/together.js');
+const JR = require('./journal.js');
+const { bound, stillAsRead, saveIfAsRead } = require('./stores/together.js');
 const { queryRows } = require('./stores/query.js');
 
 const DAY = 864e5, NUM = new Map(), STR = new Map(), DIM = new Map();
@@ -570,7 +571,7 @@ function writes(T) {
   };
 }
 
-const META = '_demo', WRITES = '_writes', BUILDING = '_building', SERIES_PART_ROWS = 400;
+const META = '_demo', VERSION = '_version', WRITES = '_writes', BUILDING = '_building', SERIES_PART_ROWS = 400;
 const isDoc = key => !/^_|^series\//.test(key);
 const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return dflt; } };
 const put = (key, body, savedAt) => ({ key, body, savedAt: savedAt || null });
@@ -581,19 +582,25 @@ class D1Table {
   constructor(db) { this.db = db; }
   async get(key) { const r = await this.db.prepare('SELECT body, saved_at FROM demo_docs WHERE key = ?1').bind(key).first(); return r ? { body: r.body, savedAt: r.saved_at || null } : null; }
   async all() { return ((await this.db.prepare('SELECT key, body FROM demo_docs ORDER BY key').all()).results) || []; }
+  async write(stmts, when) {
+    const up = bound(this.db, bind => `INSERT INTO demo_docs (key, body, saved_at, updated_at) SELECT ${bind(VERSION)}, json_object('id', ${bind(JR.newId())}, 'n', 1), NULL, ${bind(new Date().toISOString())} WHERE ${when ? when(bind) : 'true'} ON CONFLICT(key) DO UPDATE SET body = json_set(demo_docs.body, '$.n', json_extract(demo_docs.body, '$.n') + 1)`);
+    const r = await this.db.batch([up, ...stmts, this.db.prepare('SELECT body FROM demo_docs WHERE key = ?1').bind(VERSION)]);
+    const [now] = r[r.length - 1].results;
+    return { results: r.slice(1, -1), at: JR.versionOf(now && parse(now.body, null)) };
+  }
   async replace(prefix, rows) {
     const now = new Date().toISOString(), drop = prefix === '' ? [this.db.prepare('DELETE FROM demo_docs')] : prefix ? [this.db.prepare("DELETE FROM demo_docs WHERE key LIKE ?1 ESCAPE '\\'").bind(prefix + '%')] : [];
-    await this.db.batch(drop.concat(rows.map(r => this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at').bind(r.key, r.body, r.savedAt, now))));
+    return (await this.write(drop.concat(rows.map(r => this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at').bind(r.key, r.body, r.savedAt, now))))).at;
   }
   async swap(row, ifMatch) {
-    const r = await this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at WHERE demo_docs.saved_at = ?5 OR demo_docs.saved_at IS NULL').bind(row.key, row.body, row.savedAt, new Date().toISOString(), ifMatch || null).run();
-    return !!(r.meta && r.meta.changes);
+    const { results: [put], at } = await this.write([this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at WHERE demo_docs.saved_at = ?5 OR demo_docs.saved_at IS NULL').bind(row.key, row.body, row.savedAt, new Date().toISOString(), ifMatch || null)], JR.namesVersion('demo_docs', row.key, ifMatch || null));
+    return { ok: !!(put.meta && put.meta.changes), at };
   }
   async swapTogether(rows) {
-    const r = await saveIfAsRead(this.db, 'demo_docs', rows, new Date().toISOString()).run();
-    return !!(r.meta && r.meta.changes);
+    const { results: [saved] } = await this.write([saveIfAsRead(this.db, 'demo_docs', rows, new Date().toISOString())], bind => stillAsRead('demo_docs', rows, bind));
+    return !!(saved.meta && saved.meta.changes);
   }
-  async remove(key) { await this.db.prepare('DELETE FROM demo_docs WHERE key = ?1').bind(key).run(); }
+  async remove(key) { await this.write([this.db.prepare('DELETE FROM demo_docs WHERE key = ?1').bind(key)]); }
   async claim(day) {
     const r = await this.db.prepare("INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, NULL, ?3) ON CONFLICT(key) DO UPDATE SET body = excluded.body, updated_at = excluded.updated_at WHERE demo_docs.updated_at < ?4")
       .bind(BUILDING, day, new Date().toISOString(), new Date(Date.now() - 20e3).toISOString()).run();
@@ -603,6 +610,9 @@ class D1Table {
 
 class DemoStore {
   constructor(table, today) { this.table = table; this.today = today; }
+  get demo() { return true; }
+  async journal() { const r = await this.table.get(VERSION), J = r && parse(r.body, null); return J ? Object.assign(J, { at: null }) : null; }
+  async hubAt() { return JR.versionOf(await this.journal()); }
   async current() { const m = await this.table.get(META); return !!m && (parse(m.body, {}) || {}).day === this.today; }
   async ready(fresh) {
     if (!fresh && (await this.current())) return;
@@ -616,10 +626,13 @@ class DemoStore {
   async putDoc(key, text, o) {
     o = o || {};
     const row = put(key, text, (parse(text, {}) || {}).savedAt);
-    if (o.guard) return (await this.table.swap(row, o.ifMatch)) ? { ok: true } : { conflict: ((await this.getDoc(key)) || { savedAt: null }).savedAt };
-    await this.table.replace(null, [row]);
+    if (o.guard) {
+      const saved = await this.table.swap(row, o.ifMatch);
+      return saved.ok ? { ok: true, at: saved.at } : { conflict: ((await this.getDoc(key)) || { savedAt: null }).savedAt };
+    }
+    const at = await this.table.replace(null, [row]);
     if (key === 'budgets/txn-overrides') await this.relabel(text);
-    return { ok: true };
+    return { ok: true, at };
   }
   async saveDocsTogether(rows) {
     return (await this.table.swapTogether(rows)) ? { ok: true } : { conflict: true };
@@ -664,7 +677,7 @@ function rowsOf(today) {
   const D = build(today);
   return Object.entries(D.docs).map(([k, v]) => put(k, typeof v === 'string' ? v : jsonOf(v), v && v.savedAt))
     .concat(...Object.entries(D.series).map(([k, v]) => seriesParts(k, v)))
-    .concat([put(WRITES, JSON.stringify(writes(today))), put(META, JSON.stringify({ day: today, builtAt: new Date().toISOString() }))]);
+    .concat([put(WRITES, JSON.stringify(writes(today))), put(VERSION, JSON.stringify({ id: JR.newId(), n: 0 })), put(META, JSON.stringify({ day: today, builtAt: new Date().toISOString() }))]);
 }
 const storeOn = (db, today) => new DemoStore(new D1Table(db), today);
 
@@ -676,22 +689,29 @@ class TabTable {
   }
   async get(key) { return this.rows.get(key) || null; }
   async all() { return [...this.rows].map(([key, r]) => ({ key, body: r.body })).sort((a, b) => (a.key < b.key ? -1 : 1)); }
+  bump() {
+    const r = this.rows.get(VERSION), J = (r && parse(r.body, null)) || { id: JR.newId(), n: 0 };
+    this.rows.set(VERSION, { body: JSON.stringify({ id: J.id, n: J.n + 1 }), savedAt: null });
+    this.keep(VERSION);
+  }
+  at() { return JR.versionOf(parse(this.rows.get(VERSION).body, null)); }
   async replace(prefix, rows) {
+    this.bump();
     if (prefix != null) for (const k of [...this.rows.keys()]) if (k.startsWith(prefix)) { this.rows.delete(k); this.keep(k); }
     for (const r of rows) { this.rows.set(r.key, { body: r.body, savedAt: r.savedAt }); this.keep(r.key); }
+    return this.at();
   }
   async swap(row, ifMatch) {
     const cur = this.rows.get(row.key);
-    if (cur && cur.savedAt && cur.savedAt !== ifMatch) return false;
-    await this.replace(null, [row]);
-    return true;
+    if (cur && cur.savedAt && cur.savedAt !== ifMatch) return { ok: false };
+    return { ok: true, at: await this.replace(null, [row]) };
   }
   async swapTogether(rows) {
     if (rows.some(r => (this.rows.has(r.key) ? this.rows.get(r.key).body : null) !== r.was)) return false;
     await this.replace(null, rows.map(r => put(r.key, r.text, (parse(r.text, {}) || {}).savedAt)));
     return true;
   }
-  async remove(key) { this.rows.delete(key); this.keep(key); }
+  async remove(key) { this.bump(); this.rows.delete(key); this.keep(key); }
   async claim() { return true; }
 }
 const TAB = 'pepper-demo:';

@@ -87,7 +87,7 @@ function makeDom(onScript, absent, cookie, pressable) {
 }
 
 async function run(root, opts) {
-  const seed = opts.seed, store = opts.store || makeStore(seed), API = require(path.join(root, 'api', 'handlers.js'));
+  const seed = opts.seed, store = opts.store || Object.assign(makeStore(seed), { demo: /pepper-demo=1/.test(opts.cookie || '') }), API = require(path.join(root, 'api', 'handlers.js'));
   const log = [];
   let nowMs = opts.now;
   const RealDate = Date;
@@ -95,7 +95,7 @@ async function run(root, opts) {
     constructor(...a) { if (a.length === 0) super(nowMs); else super(...a); }
     static now() { return nowMs; }
   }
-  const intervals = [], heard = {}, listen = (type, f) => { (heard[type] = heard[type] || []).push(f); };
+  const intervals = [], waits = [], heard = {}, listen = (type, f) => { (heard[type] = heard[type] || []).push(f); };
   const ctx = {};
   const dom = makeDom(scriptEl => {
     const rel = String(scriptEl.src).replace(/^\//, '');
@@ -134,7 +134,7 @@ async function run(root, opts) {
   Object.assign(ctx, {
     console: opts.quiet ? { log() {}, warn() {}, error: (...a) => log.push({ consoleError: a.map(String).join(' ') }), info() {} } : console,
     Date: FakeDate, Math, JSON, Intl, Promise, URLSearchParams, URL, Map, Set, WeakMap, Symbol, Error, TypeError, Array, Object, Number, String, Boolean, RegExp, Proxy, Reflect,
-    setTimeout: (f, ms) => { const long = ms >= 1000, t = setTimeout(f, long ? ms / 100 : Math.min(ms || 0, 5)); if (long) t.unref(); return t; }, clearTimeout, setInterval: (f, ms) => { intervals.push({ f, ms }); return intervals.length; }, clearInterval() {},
+    setTimeout: (f, ms) => { waits.push(ms || 0); const long = ms >= 1000, t = setTimeout(f, long ? ms / 100 : Math.min(ms || 0, 5)); if (long) t.unref(); return t; }, clearTimeout, setInterval: (f, ms) => { intervals.push({ f, ms }); return intervals.length; }, clearInterval() {},
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, queueMicrotask,
     fetch, document: dom.document, localStorage: { getItem: k => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -143,7 +143,7 @@ async function run(root, opts) {
     matchMedia: () => ({ matches: false, addEventListener() {}, removeEventListener() {}, addListener() {} }),
     getComputedStyle: () => new Proxy({}, { get: (t, k) => (k === 'getPropertyValue' ? name => tokens.get(name) || '' : '') }),
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} },
-    WebSocket: class { constructor() { this.readyState = 0; } send() {} close() {} }, Event: class { constructor(t) { this.type = t; } }, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
+    WebSocket: opts.WebSocket || class { constructor() { this.readyState = 0; } send() {} close() {} }, Event: class { constructor(t) { this.type = t; } }, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
     HTMLElement: class {}, HTMLScriptElement: class {}, Element: class {}, Node: class {}, CSS: { escape: s => s, supports: () => false }, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, scrollY: 0,
     addEventListener: listen, removeEventListener() {}, scrollTo() {}, getSelection: () => ({ removeAllRanges() {} }), performance: { now: () => 0 }, structuredClone,
     TextEncoder, TextDecoder, atob, btoa, crypto: globalThis.crypto, AbortController, Blob: class {},
@@ -156,7 +156,7 @@ async function run(root, opts) {
     if (rel === 'app/hub.js') {
       const tail = "boot().catch(err => {";
       if (!code.includes(tail)) throw new Error('hub tail not found');
-      code = code.replace(tail, `window.__hub = { S, loadAll, route };
+      code = code.replace(tail, `window.__hub = { S, loadAll, route, put, plannedCtx, setStatus };
 window.__boot = () => boot();
 (() => {}) (err => {`);
     }
@@ -164,7 +164,8 @@ window.__boot = () => boot();
   }
   const settle = async () => { for (let i = 0; i < 40; i++) await new Promise(r => setTimeout(r, 2)); };
   return {
-    ctx, H: ctx.__hub, store, log, dom, intervals, settle,
+    ctx, H: ctx.__hub, store, log, dom, intervals, waits, settle,
+    fire(type, e) { for (const f of heard[type] || []) f(e || {}); dom.fire(type); },
     shown(sel) {
       const fill = (html, depth) => depth > 4 ? html : String(html).replace(/<(\w+)([^>]*?) id="([^"]+)"([^>]*)><\/\1>/g, (all, tag, a, id, b) => { const inner = dom.bySel.get('#' + id); return inner && inner.innerHTML ? `<${tag}${a} id="${id}"${b}>${fill(inner.innerHTML, depth + 1)}</${tag}>` : all; });
       return fill(dom.getSel(sel || '#view').innerHTML, 0);

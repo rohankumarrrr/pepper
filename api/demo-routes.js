@@ -33,7 +33,7 @@ async function writes(store, req, rest, tell) {
 
 async function answer(store, req, tell) {
   const { path, method } = req, at = name => path === `/api/${name}` || path.startsWith(`/api/${name}/`), rest = name => path.slice(`/api/${name}/`.length);
-  if (path === '/api/hub' && method === 'GET') return API.hub(store);
+  if (path === '/api/hub' && method === 'GET') return API.hub(store, { build: req.build || null, since: req.since, held: req.held });
   if (at('data')) return API.data(store, { method, key: rest('data'), body: req.body, ifMatch: req.ifMatch || null });
   if (at('simulations')) return API.simulations(store, { method, id: rest('simulations') || undefined, body: req.body });
   if (path === '/api/refresh') return refresh(store, req, tell);

@@ -13,12 +13,17 @@ async function write(row, key) {
     if (!doc || typeof doc.overrides !== 'object' || !doc.overrides) doc = { note: 'One transaction\'s category, as you filed it.', overrides: {} };
     doc.overrides[row.id] = { key, was: row.key || 'uncategorized', name: row.name, date: row.date, amount: row.amount, setOn: today(), by: 'you' };
     const r = await fetch('/api/data/budgets/txn-overrides', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc, null, 2) });
-    if (r.ok) return;
+    if (r.ok) return (await r.json().catch(() => ({}))).at;
   }
   throw new Error('Couldn’t save that. Try again.');
 }
-let saving = Promise.resolve();
-const save = (row, key) => { const next = saving.then(() => write(row, key)).then(() => { if (window.ReviewCard.onSaved) window.ReviewCard.onSaved(); }); saving = next.catch(() => {}); return next; };
+let saving = Promise.resolve(), open = 0;
+const save = (row, key) => {
+  open++;
+  const next = saving.then(() => write(row, key)).finally(() => { open--; }).then(at => { if (window.ReviewCard.onSaved) window.ReviewCard.onSaved(at); });
+  saving = next.catch(() => {});
+  return next;
+};
 
-window.ReviewCard = { save };
+window.ReviewCard = { save, saving: () => open > 0 };
 })();

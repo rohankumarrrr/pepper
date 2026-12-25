@@ -25,7 +25,8 @@ const json = (o, status = 200, extra) => new Response(JSON.stringify(o), { statu
 const plain = (t, status) => new Response(t, { status, headers: { 'content-type': 'text/plain; charset=utf-8', 'cache-control': 'no-store' } });
 const live = (env, demo) => env.LIVE.get(env.LIVE.idFromName(demo ? 'pepper-demo' : 'pepper'));
 const brain = env => env.BRAIN.get(env.BRAIN.idFromName('pepper'));
-const tell = (env, ctx, msg, demo) => ctx.waitUntil(live(env, demo).broadcast(msg).catch(() => {}));
+const tell = (env, ctx, msg, demo) => ctx.waitUntil(live(env, demo).broadcast(msg, !!demo).catch(() => {}));
+const buildOf = env => (env.CF_VERSION_METADATA && env.CF_VERSION_METADATA.id) || null;
 const ID = /^[a-z0-9][a-z0-9-]{0,80}$/;
 
 function toResponse(r) {
@@ -261,18 +262,19 @@ export default {
       if (path === '/__live') {
         if (request.headers.get('Upgrade') !== 'websocket') return plain('Expected a WebSocket', 426);
         if (!sameOrigin(request, url)) return plain('Forbidden', 403);
-        const hello = JSON.stringify({ t: 'hello', checkedAt: await checkedAt(store), version: (env.CF_VERSION_METADATA && env.CF_VERSION_METADATA.id) || null });
-        return live(env, demo).fetch(new Request(request, { headers: Object.assign(Object.fromEntries(request.headers), { 'x-pepper-hello': hello }) }));
+        const running = !demo && (await brain(env).status()).running;
+        const hello = JSON.stringify({ t: 'hello', checkedAt: await checkedAt(store), running, version: buildOf(env) });
+        return live(env, demo).fetch(new Request(request, { headers: Object.assign(Object.fromEntries(request.headers), { 'x-pepper-hello': hello, 'x-pepper-demo': demo ? '1' : '' }) }));
       }
       if (request.method !== 'GET' && request.method !== 'HEAD' && !sameOrigin(request, url)) return plain('Forbidden', 403);
       if (path === '/__dev/reload' && who.dev && request.method === 'POST') { await Promise.all([live(env).broadcast({ t: 'dev-reload' }), live(env, true).broadcast({ t: 'dev-reload' })]); return new Response(null, { status: 204 }); }
       if (path === '/api/whoami') return json({ email: who.email, dev: !!who.dev, aud: who.aud || null });
       if (demo && path.startsWith('/api/') && path !== '/api/unfurl') {
         if (request.method !== 'GET' && request.method !== 'DELETE' && !/^(application\/json|text\/markdown)/.test(request.headers.get('content-type') || '')) return plain('Forbidden', 403);
-        const r = await DemoRoutes.serve(store, { path, method: request.method, ifMatch: request.headers.get('If-Match'), body: request.method === 'GET' ? undefined : await body(request) }, msg => tell(env, ctx, msg, true));
+        const r = await DemoRoutes.serve(store, { path, build: buildOf(env), since: url.searchParams.get('since'), held: url.searchParams.get('build'), method: request.method, ifMatch: request.headers.get('If-Match'), body: request.method === 'GET' ? undefined : await body(request) }, msg => tell(env, ctx, msg, true));
         return r ? toResponse(r) : plain('Not found', 404);
       }
-      if (path === '/api/hub' && request.method === 'GET') return toResponse(await API.hub(store));
+      if (path === '/api/hub' && request.method === 'GET') return toResponse(await API.hub(store, { build: buildOf(env), since: url.searchParams.get('since'), held: url.searchParams.get('build') }));
       { const m = path.match(/^\/logo\/([0-9a-f]{16})$/);
         if (m) { if (demo || request.method !== 'GET') return plain('No logo', 404); const r = await Logos.serveLogo(store, m[1], { site: request.headers.get('Sec-Fetch-Site'), logoDevKey: env.LOGO_DEV_KEY || null }); return new Response(r.body, { status: r.status, headers: r.headers }); } }
       if (path.startsWith('/api/data/') || /^\/d\/[a-z0-9-]+\/api\/plan$/.test(path)) {

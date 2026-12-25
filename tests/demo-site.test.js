@@ -19,7 +19,8 @@ test('the demo site answers the app from the browser tab alone: Jordan’s data,
   assert.ok(JSON.stringify(hub).includes('Jordan Avery'));
   const me = json(await ask(server, 'GET', '/api/data/profile/me'));
   assert.strictEqual((await ask(server, 'PUT', '/api/data/profile/me', Object.assign({}, me, { name: 'Robin' }))).status, 200);
-  assert.ok(heard.length, 'other open pages hear about it');
+  await new Promise(yes => setImmediate(yes));
+  assert.deepStrictEqual(heard, [{ t: 'data', keys: ['profile/me'], at: json(await ask(server, 'GET', '/api/hub')).at }], 'other open pages hear what changed, and which version it made');
   const reloaded = makeServer(storage);
   assert.strictEqual(json(await ask(reloaded, 'GET', '/api/data/profile/me')).name, 'Robin');
   assert.strictEqual((await ask(reloaded, 'POST', '/api/demo/start')).status, 200);

@@ -34,11 +34,11 @@ function analyzeOf(ctx, p) {
 }
 const sharedEvents = () => (CTX.eventsDoc && CTX.eventsDoc.plan && CTX.eventsDoc.plan.events) || null;
 function saveEvents() {
-  const { eventsDoc: held, put, setStatus, changed, onEventsChanged } = CTX;
+  const { eventsDoc: held, put, setStatus, changed } = CTX;
   changed('plans/events');
   saveEventList(async () => {
     const base = held.savedAt, doc = { savedAt: new Date().toISOString(), plan: held.plan };
-    try { await put('plans/events', doc, base ? { 'if-match': base } : {}); held.savedAt = doc.savedAt; setStatus('saved'); onEventsChanged(); }
+    try { await put('plans/events', doc, base ? { 'if-match': base } : {}); held.savedAt = doc.savedAt; setStatus('saved'); }
     catch (e) { setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
   });
 }
@@ -50,7 +50,7 @@ function paceOf(l) {
 }
 
 function save() {
-  const { doc: held, put, setStatus, changed, onEventsChanged } = CTX;
+  const { doc: held, put, setStatus, changed } = CTX;
   changed('budgets/periods');
   savePeriods(async () => {
     const base = held.savedAt;
@@ -59,7 +59,6 @@ function save() {
       await put('budgets/periods', doc, base ? { 'if-match': base } : {});
       held.savedAt = doc.savedAt;
       setStatus('saved');
-      onEventsChanged();
     } catch (e) { setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
   });
 }

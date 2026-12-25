@@ -195,9 +195,10 @@ function bindClose() {
 function render(el, ctx) {
   bindClose();
   if (!ctx.writes() && !V.asked && ctx.readWaiting) { V.asked = true; ctx.readWaiting().then(() => { if (/^#bills/.test(location.hash)) ctx.rerender(); }); }
-  if (Date.now() - V.readAt > 5000) {
+  if (V.at !== ctx.at || Date.now() - V.readAt > 5000) {
+    const at = V.at = ctx.at;
     V.readAt = Date.now();
-    window.BillsCard.read('budgets/bill-list').then(doc => { const was = JSON.stringify(V.list); V.list = doc; if (JSON.stringify(doc) !== was && /^#bills/.test(location.hash)) ctx.rerender(); }).catch(() => {});
+    window.BillsCard.read('budgets/bill-list').then(doc => { if (V.at !== at) return; const was = JSON.stringify(V.list); V.list = doc; if (JSON.stringify(doc) !== was && /^#bills/.test(location.hash)) ctx.rerender(); }).catch(() => {});
   }
   const M = model(ctx);
   ctx.actions.innerHTML = M.can ? `<a class="btn out" href="#bills/new">${U.icon('plus')}Add a bill</a>` : '';

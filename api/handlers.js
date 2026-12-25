@@ -7,6 +7,7 @@ const CF = require('../core/cashflow.js');
 const INV = require('../core/investments.js');
 const SH = require('./shapes.js');
 const Starter = require('./starter.js');
+const JR = require('./journal.js');
 
 const out = (status, json, changed) => ({ status, json, changed: changed || [] });
 const text = (status, t) => ({ status, text: t, changed: [] });
@@ -47,26 +48,73 @@ async function data(store, req) {
   }
   const r = await store.putDoc(s.key, JSON.stringify(incoming, null, 2) + '\n', { guard: s.guard, ifMatch: req.ifMatch || null });
   if (r.conflict !== undefined) return out(409, { error: 'conflict', savedAt: r.conflict });
-  if (s.expense) return out(200, { ok: true, savedAt: incoming.savedAt || null }, [s.key, 'expenses'].concat(await syncExpenseEvent(store, s.expense, incoming.plan)));
-  return out(200, { ok: true, savedAt: incoming.savedAt || null }, s.year ? [s.key, 'taxes/years'] : [s.key]);
+  if (s.expense) {
+    const at = await syncExpenseEvent(store, s.expense, incoming.plan);
+    return out(200, { ok: true, savedAt: incoming.savedAt || null, at: at && at !== true ? at : r.at }, [s.key, 'expenses'].concat(at ? ['plans/events'] : []));
+  }
+  return out(200, { ok: true, savedAt: incoming.savedAt || null, at: r.at }, s.year ? [s.key, 'taxes/years'] : [s.key]);
 }
 
 const HUB_DOCS = ['decisions', 'profile/me', 'profile/accounts', 'budgets/category-map', 'budgets/periods', 'imports/banks', 'budgets/bills', 'plans/events', 'profile/assumptions',
   'budgets/deposits', 'budgets/history', 'imports/holdings', 'profile/lots', 'profile/fidelity', 'imports/connections', 'profile/rewards', 'imports/rewards', 'imports/logos', 'profile/alerts', 'imports/review', 'budgets/txn-overrides'];
-async function hub(store) {
-  const [docs, taxYears, expenses, rows, ...more] = await Promise.all([store.getDocs(HUB_DOCS), store.taxYears(), expenseList(store), Promise.all(Object.values(SERIES).map(n => store.series(n))),
-    store.getDocs(null, 'decision/'), store.getDocs(null, 'plan/'), store.getDocs(null, 'taxes/')]);
-  if (!docs.decisions && (await Starter.start(store)).length) return hub(store);
-  Object.assign(docs, ...more);
+const TAX_INPUTS = /^taxes\/\d{4}\/inputs$/;
+const HUB_READS = [['getDocs', HUB_DOCS], ['getDocs', null, 'decision/'], ['getDocs', null, 'plan/'], ['getDocs', null, 'taxes/'], ['taxYears'], ['getDocs', null, 'expenses/'], ...Object.values(SERIES).map(n => ['series', n])];
+const DOCS_A_READ = 90, CATCH_UP_TRIES = 3;
+function hubKeys(decisions, taxYears) {
   let ids = [];
-  try { ids = JSON.parse(docs.decisions || '[]').map(d => d.id); } catch (e) {  }
-  const keys = HUB_DOCS.concat(ids.flatMap(id => [`decision/${id}`, `plan/${id}`]), taxYears.map(y => `taxes/${y}/inputs`));
-  const raw = `{"docs":{${keys.map(k => `${JSON.stringify(k)}:${docs[k] || '{}'}`).join(',')}},"series":${JSON.stringify(Object.fromEntries(Object.keys(SERIES).map((k, i) => [k, rows[i]])))},"taxYears":${JSON.stringify(taxYears)},"expenses":${JSON.stringify(expenses)}}`;
-  return { status: 200, raw, changed: [] };
+  try { ids = JSON.parse(decisions || '[]').map(d => d.id); } catch (e) {  }
+  return HUB_DOCS.concat(ids.flatMap(id => [`decision/${id}`, `plan/${id}`]), taxYears.map(y => `taxes/${y}/inputs`));
+}
+const rawDocs = (keys, docs) => `{${keys.map(k => `${JSON.stringify(k)}:${docs[k] || '{}'}`).join(',')}}`;
+const rawParts = parts => `{${Object.entries(parts).filter(([, text]) => text !== undefined).map(([k, text]) => `${JSON.stringify(k)}:${text}`).join(',')}}`;
+async function readTogether(store, reads) {
+  if (store.snapshot) return store.snapshot([['journal'], ...reads]);
+  const J = store.journal ? await store.journal() : null;
+  return [J, ...await Promise.all(reads.map(([what, ...args]) => store[what](...args)))];
 }
 
-async function expenseList(store) {
-  const list = [], docs = await store.getDocs(null, 'expenses/');
+async function hub(store, o) {
+  o = o || {};
+  const build = o.build || null, held = JR.parseVersion(o.since), demo = JSON.stringify(!!store.demo), part = held && (o.held || null) === build ? await hubSince(store, held, o, demo) : null;
+  if (part) return { status: 200, raw: part, changed: [] };
+  let got = await readTogether(store, HUB_READS);
+  if (!got[0] && store.startJournal) { await store.startJournal(); got = await readTogether(store, HUB_READS); }
+  const [J, main, decisions, plans, taxes, taxYears, expenses, ...rows] = got, docs = Object.assign({}, main, decisions, plans, taxes);
+  if (!docs.decisions && (await Starter.start(store)).length) return hub(store, { build });
+  return { status: 200, changed: [], raw: rawParts({ at: JSON.stringify(JR.versionOf(J)), build: JSON.stringify(build), demo, docs: rawDocs(hubKeys(docs.decisions, taxYears), docs),
+    series: JSON.stringify(Object.fromEntries(Object.keys(SERIES).map((k, i) => [k, rows[i]]))), taxYears: JSON.stringify(taxYears), expenses: JSON.stringify(expensesOf(expenses)) }) };
+}
+
+async function hubSince(store, held, o, demo) {
+  const base = { since: JSON.stringify(o.since), build: JSON.stringify(o.build || null), demo };
+  for (let i = 0; i < CATCH_UP_TRIES; i++) {
+    const J = await store.journal(), at = JR.versionOf(J);
+    if (!J || J.id !== held.id || held.n > J.n) return null;
+    if (J.n === held.n) return rawParts(Object.assign(base, { at: JSON.stringify(at) }));
+    if (!J.at) return null;
+    const moved = JR.since(J, held.n), docs = moved.docs.filter(k => HUB_DOCS.includes(k) || /^(decision|plan)\//.test(k) || TAX_INPUTS.test(k)), names = Object.keys(moved.series);
+    const keysMoved = docs.some(k => k === 'decisions' || TAX_INPUTS.test(k)), plans = moved.docs.filter(k => k.startsWith('expenses/')).map(k => k.slice('expenses/'.length));
+    const reads = [], ask = (...read) => reads.push(read);
+    for (let k = 0; k < docs.length; k += DOCS_A_READ) ask('getDocs', docs.slice(k, k + DOCS_A_READ));
+    const docReads = reads.length;
+    for (const n of names) ask('series', n, moved.series[n]);
+    if (keysMoved) { ask('getDocs', ['decisions']); ask('taxYears'); }
+    if (plans.length) ask('getDocs', null, 'expenses/');
+    const [now, ...got] = await readTogether(store, reads);
+    if (!now || now.id !== J.id || now.n !== J.n) continue;
+    const bodies = Object.assign({}, ...got.splice(0, docReads)), rows = got.splice(0, names.length), [registry, taxYears] = keysMoved ? got.splice(0, 2) : [];
+    const list = plans.length ? expensesOf(got[0]) : null;
+    return rawParts(Object.assign(base, { at: JSON.stringify(at), docs: rawDocs(docs, bodies),
+      keys: keysMoved ? JSON.stringify(hubKeys(registry.decisions, taxYears)) : undefined, taxYears: keysMoved ? JSON.stringify(taxYears) : undefined,
+      rows: JSON.stringify(Object.fromEntries(Object.entries(SERIES).filter(([, n]) => names.includes(n)).map(([k, n]) => [k, Object.assign({ rows: rows[names.indexOf(n)] }, moved.series[n])]))),
+      expenses: list ? JSON.stringify({ order: list.map(x => x.id), changed: list.filter(x => plans.includes(x.id)) }) : undefined }));
+  }
+  return null;
+}
+
+const expenseList = async store => expensesOf(await store.getDocs(null, 'expenses/'));
+function expensesOf(docs) {
+  const list = [];
   for (const k of Object.keys(docs).sort()) {
     if (!/^expenses\/[a-z0-9-]+$/.test(k)) continue;
     let x; try { x = JSON.parse(docs[k]).plan; } catch (e) { continue; }
@@ -91,17 +139,17 @@ async function syncExpenseEvent(store, id, x) {
     const at = events.findIndex(e => e.expense === id || (!e.expense && e.id === (x.event || id)));
     const next = Ex.toEvent(Object.assign({ id }, x), at >= 0 ? events[at] : null);
     if (!next.date) {
-      if (at < 0 || events[at].expense !== id) return [];
+      if (at < 0 || events[at].expense !== id) return null;
       events.splice(at, 1);
     } else {
-      if (at >= 0 && JSON.stringify(events[at]) === JSON.stringify(next)) return [];
+      if (at >= 0 && JSON.stringify(events[at]) === JSON.stringify(next)) return null;
       if (at >= 0) events[at] = next; else events.push(next);
     }
     doc.savedAt = new Date().toISOString();
     const r = await store.putDoc('plans/events', JSON.stringify(doc, null, 2) + '\n', { guard: true, ifMatch: cur ? cur.savedAt : null });
-    if (r.conflict === undefined) return ['plans/events'];
+    if (r.conflict === undefined) return r.at || true;
   }
-  return [];
+  return null;
 }
 async function removeExpense(store, s, ifMatch) {
   const cur = await store.getDoc(s.key);
