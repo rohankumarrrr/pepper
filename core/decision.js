@@ -743,10 +743,13 @@ function fireOf(plan, key, sim) {
 }
 
 function compare(plan) {
-  const keys = Object.keys(plan.options), sims = {}, fire = {};
-  for (const k of keys) { sims[k] = simulate(plan, k); fire[k] = fireOf(plan, k, sims[k]); }
+  const keys = Object.keys(plan.options), sims = {};
+  for (const k of keys) {
+    sims[k] = simulate(plan, k);
+    if (!sims[k].end) throw new Error(`${plan.options[k].name}: the simulation ends in ${effectiveHorizon(plan)}, so it has no months left to run. Set global.horizon to a later year.`);
+  }
   const ranking = keys.slice().sort((a, b) => sims[b].end.nw - sims[a].end.nw);
-  return { keys, sims, ranking, fire, horizon: effectiveHorizon(plan) };
+  return { keys, sims, ranking, horizon: effectiveHorizon(plan) };
 }
 
 function optionsEquity(plan, sim, ref) {

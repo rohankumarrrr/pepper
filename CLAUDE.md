@@ -36,6 +36,7 @@ A mistake that happened twice gets a check that fails on it, at the highest leve
 | A save or a pull with a malformed field is refused, names the field, and writes nothing | `tests/shapes.test.js` |
 | A Refresh or an answer on To file is never lost, whatever a pull is doing | `tests/pulls.test.js` replays them in hundreds of orders |
 | A pull that fails part-way loses no charge: what Plaid sent and Pepper's place in Plaid's list are saved together or not at all | `tests/failed-pull.test.js` fails a pull at each of its writes in turn |
+| Building the state simulates a job only through the years its simulation shows, and one whose last year is over is marked as failed while the rest still builds | `tests/build-years.test.js` counts the years taxed |
 | An agent's changes, undone newest first, put each document back | `tests/undo.test.js` |
 | Money that comes in, a pending charge and an envelope each count once | `tests/plan-board.test.js`, `tests/pages-home.test.js`, `tests/planned-sale.test.js` |
 | A job is taxed, priced and named where it is, and its sign-on is withheld at that state's rate | `tests/another-city.test.js`, `tests/cashflow.test.js` |

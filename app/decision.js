@@ -129,6 +129,7 @@ function compute() {
   const problems = D.validate(p);
   if (problems.length) { R = { problems, plan: p }; return; }
   R = Object.assign(D.compare(p), { plan: p, problems });
+  R.fire = {}; for (const k of KEYS) R.fire[k] = D.fireOf(p, k, R.sims[k]);
   R.leader = R.ranking[0]; R.runner = R.ranking[1] || null;
   R.eq = {};
   for (const k of KEYS) { const E = p.options[k].equity; if (E && E.kind === 'options') R.eq[k] = D.optionsEquity(p, R.sims[k], R.sims[R.ranking.find(x => x !== k) || k]); }
@@ -181,8 +182,8 @@ function renderSoloHero() {
   }
   const mini = (label, value, sub) => `<div class="mini"><p class="mini-l">${label}</p><b>${value}</b>${sub ? `<small>${sub}</small>` : ''}</div>`;
   const pct = G && G.target > 0 ? G.cash / G.target : null;
-  const F = R.fire && R.fire[k];
-  const fireMini = !F ? '' : F.i == null ? mini('FIRE', `Not by ${F.until}`, `${F.multiple}× a year’s spending`)
+  const F = R.fire[k];
+  const fireMini = F.i == null ? mini('FIRE', `Not by ${F.until}`, `${F.multiple}× a year’s spending`)
     : mini(F.inWindow ? 'FIRE' : 'On pace for FIRE', `${F.inWindow ? '' : 'by '}${F.label}`, `${F.age != null ? `at ${F.age} · ` : ''}${usdK(F.target)}, ${F.multiple}× spending`);
   $('#hero').innerHTML = `<section class="card mod lead d-hero" style="--h:var(--c-plan)"><div class="b-hero-top">
       ${BK.hero({ label: `${ST[k].mark}${esc(nm(k))}: net worth, Dec ${h}`, value: BK.money(s.end.nw), delta: hit ? BK.delta('good', null, `Cash goal full in ${hit}`) : BK.delta('bad', null, `Cash goal not full by ${h}`) })}
@@ -229,8 +230,8 @@ function milestones(k) {
   for (const L of s.levels.slice(1)) add(D.ymOf(L.date), L.name.length <= 10 ? L.name : 'Raise', L.name.length <= 10 ? L.name + ' starts' : L.name);
   const E = R.plan.options[k].equity;
   if (E && E.kind === 'options') add(s.startI + (+E.cliffMonths || 0), 'Cliff', 'option cliff');
-  const F = R.fire && R.fire[k];
-  if (F && F.inWindow) add(F.i, 'FIRE', `FIRE: savings reach ${F.multiple}× a year’s spending (${usd(F.target)})`);
+  const F = R.fire[k];
+  if (F.inWindow) add(F.i, 'FIRE', `FIRE: savings reach ${F.multiple}× a year’s spending (${usd(F.target)})`);
   return out;
 }
 function compareTable() {

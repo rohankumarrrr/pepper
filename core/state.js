@@ -71,7 +71,7 @@ const forecastCtx = (S, path) => ({ today: S.today, periods: periodList(S), dail
 
 function netWorthTimeline(S) {
   const today = S.today, d = baseDecision(S), M = d && S.models[d.id], H = M && M.handoff;
-  const baseKey = d && M && !M.flow ? (d.decided || d.base || M.ranking[0]) : null;
+  const baseKey = d && M && !M.flow ? (d.decided || d.base || (M.ranking || [])[0]) : null;
   const lastEnd = periodList(S).map(p => p.end).sort().pop();
   const F = H && H[baseKey] ? H[baseKey].forecast : lastEnd && lastEnd >= today ? FC.run(forecastCtx(S), { until: BU.addDays(lastEnd, 1), assumptions: S.assumptions || {} }) : null;
   const branches = H ? M.options.filter(o => H[o.key]).map(o => {
@@ -234,7 +234,7 @@ function load(S, data) {
     const P = doc(`plan/${d.id}`) || {};
     S.models[d.id] = { defaults };
     S.plans[d.id] = withShared(S, d, mergeDeep(DE.clone(defaults), P.plan || {}), defaults);
-    try { simulateDecision(S, d.id); } catch (e) { S.models[d.id].error = e.message; }
+    try { simulateDecision(S, d.id); } catch (e) { Object.assign(S.models[d.id], { error: e.message, handoff: null }); }
   }
   return S;
 }
