@@ -125,7 +125,7 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
   const known = new Set((cm.categories || []).map(c => c[0]).concat(['debt', 'business', 'ignore', 'income'])), usable = k => (!k || known.has(k) || /^events\//.test(k) ? k : 'other');
   const kinds = Object.fromEntries(Object.entries(Object.assign({}, LB.PLAID_KINDS, cm.plaidKinds)).map(([kind, k]) => [kind, usable(k)]));
   const rows = Object.values(st.transactions || {}).filter(t => pairs[t.account_id]);
-  const idOf = t => 'plaid:' + (t.first || t.transaction_id);
+  const idOf = A.rowId;
   const byId = Object.fromEntries(rows.map(t => [t.transaction_id, t]));
   const truth = id => {
     const o = byId[id] && ov[idOf(byId[id])];

@@ -298,7 +298,7 @@ const TOOLS = [
         today: P.today,
         leftToday: T ? T.leftToday : null,
         period: Object.assign(pick(p, ['id', 'label', 'start', 'end', 'cashGoal']), { planned: !!p.virtual, days: A.days, daysLeft: A.after, spendingThrough: A.through }),
-        opening: pick(A.opening, ['cash', 'asOf', 'projected', 'fromForecast']),
+        opening: pick(A.opening, ['cash', 'asOf', 'projected', 'fromForecast', 'source', 'corrections']),
         totals: pick(A.totals, ['budget', 'spent', 'expected', 'left', 'pace', 'billsLeft', 'perDayFree', 'unallocated', 'spare']),
         lines: A.lines.filter(l => l.active).map(l => Object.assign(pick(l, ['key', 'label', 'budget', 'spent', 'expected', 'left', 'pace', 'billsLeft', 'perDayFree']), { status: P.paceOf(l) })),
         startingPlan: A.startingPlan,

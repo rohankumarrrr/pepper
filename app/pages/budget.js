@@ -443,12 +443,13 @@ const PANELS = {
   period(M, o, bc) {
     const { A, p } = M, many = listOf(bc).length > 1, c = A.now.cash, bal = c.fromBalances != null ? c.fromBalances : c.total;
     const opening = A.opening.projected ? `${A.opening.fromForecast ? 'Your plan’s forecast' : 'The previous period’s goal'}: ${cents(A.opening.cash)}.` : `${cents(A.opening.cash)} on ${U.dateLabel(A.opening.asOf)}, from your balances. Now ${cents(c.ledger != null ? c.ledger : bal)}${c.ledger != null && Math.abs(bal - c.ledger) >= 1 ? `; balances say ${cents(bal)}` : ''}.`;
+    const how = [A.opening.source, ...A.opening.corrections].filter(Boolean).map(said => esc(said.replace(/\d{4}-\d\d-\d\d/g, d => U.dateLabel(d))).replace(/\.?$/, '.')).join(' ');
     return { title: 'Edit period', html: `${field('Name', 'data-p="field" data-k="label"', p.label)}
       <div class="b-pair">${field('Starts', 'data-p="field" data-k="start"', p.start, 'date')}${field('Ends', 'data-p="field" data-k="end"', p.end, 'date')}</div>
       <p class="sub">${days(A.days)}${A.today && A.today >= p.start && A.today <= p.end ? `, ${A.after} still to come` : ''}</p>
       ${field(`Cash on ${U.dateLabel(U.addDays(p.end, 1))}`, 'data-p="field" data-k="cashGoal" step="100" placeholder="None: a spending plan"', p.cashGoal, 'number')}
       ${A.goalless ? '<p class="sub">No goal: the lines are the plan.</p>' : ''}
-      <div><p class="lbl">Opening cash</p><p class="note">${opening}</p></div>
+      <div><p class="lbl">Opening cash</p><p class="note">${opening}</p>${how ? `<p class="note">${how}</p>` : ''}</div>
       <button type="button" class="btn out sm" data-p="reopen">${A.opening.projected ? 'Start with today’s balances' : 'Retake from latest balances'}</button>
       ${many && !p.virtual ? `<div class="b-del"><button type="button" class="btn dng sm" data-p="ask-del">Delete this period</button><span class="b-confirm" hidden><span class="sub">Delete ${esc(p.label)}?</span><button type="button" class="btn dng sm" data-p="del">Delete</button><button type="button" class="btn sm txt" data-p="keep">Keep</button></span></div>` : ''}` };
   },

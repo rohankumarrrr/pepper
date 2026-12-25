@@ -490,7 +490,7 @@ function analyze(period, ctx) {
 
   return {
     period: P, days: N, dayList, through, known, after, today, paceDay, measured,
-    opening: { cash: openingCash, rows: openingRows, asOf: projected ? null : P.opening.asOf, projected, fromForecast, pendingNet: projected ? 0 : +P.opening.pendingNet || 0 },
+    opening: { cash: openingCash, rows: openingRows, asOf: projected ? null : P.opening.asOf, projected, fromForecast, pendingNet: projected ? 0 : +P.opening.pendingNet || 0, source: projected ? null : P.opening.source || null, corrections: projected ? [] : P.opening.corrections || [] },
     goalless, goal, endCash,
     incoming, incomeIn, onTheWayAtStart: round2(onTheWayAtStart), onTheWayNow: round2(onTheWayNow),
     reserves, reservedAtStart: round2(reservedAtStart), reservesLeft: round2(reservesLeft),

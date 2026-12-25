@@ -5,6 +5,7 @@ const dnum = s => Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) 
 const dstr = n => new Date(n * DAY).toISOString().slice(0, 10);
 const cents = v => Math.round((+v || 0) * 100);
 const day = t => String(t.date).slice(0, 10);
+const rowId = t => 'plaid:' + (t.first || t.transaction_id);
 
 function legacyStrings(t) {
   if (Array.isArray(t.category) && t.category.length) return t.category;
@@ -103,11 +104,14 @@ function assemble({ st, pairs, today, shaped }) {
   const interestTransactions = {};
   for (const [id, rows] of Object.entries(byAccount)) interestTransactions[id] = { from: rows.map(day).sort()[0], transactions: rows };
 
-  const days = {};
-  for (const [id, seen] of Object.entries(st.balances || {}).sort(([a], [b]) => (pairs[a] === a) - (pairs[b] === b))) {
-    if (pairs[id]) Object.assign(days[pairs[id]] = days[pairs[id]] || {}, Object.fromEntries(Object.entries(seen).filter(([d]) => d <= today)));
-  }
-  const history = Object.entries(days).flatMap(([id, by]) => Object.entries(by).map(([date, v]) => ({ account_id: id, date, current_balance: v })));
+  const byDay = kept => {
+    const days = {};
+    for (const [id, seen] of Object.entries(kept || {}).sort(([a], [b]) => (pairs[a] === a) - (pairs[b] === b))) {
+      if (pairs[id]) Object.assign(days[pairs[id]] = days[pairs[id]] || {}, Object.fromEntries(Object.entries(seen).filter(([d]) => d <= today)));
+    }
+    return days;
+  };
+  const history = Object.entries(byDay(st.balances)).flatMap(([id, by]) => Object.entries(by).map(([date, v]) => ({ account_id: id, date, current_balance: v })));
 
   const connections = { connections: Object.entries(st.items || {}).filter(([, s]) => !s.removed).map(([id, s]) => ({
     item_id: id, via: s.via || 'plaid', institution_name: s.institution, institution_id: s.institution_id, status: s.error ? 'error' : 'connected', last_transactions_update: s.lastTransactionsUpdate || null,
@@ -116,9 +120,9 @@ function assemble({ st, pairs, today, shaped }) {
 
   const transactions = shaped.filter(t => !t.internal_transfer), dates = transactions.map(day).sort(), pendingFrom = dstr(dnum(today) - 45);
   return {
-    cacheInfo: { oldest_transaction_date: dates[0] || null, newest_transaction_date: dates[dates.length - 1] || null }, connections, accounts, transactions, interestTransactions, history,
+    cacheInfo: { oldest_transaction_date: dates[0] || null, newest_transaction_date: dates[dates.length - 1] || null }, connections, accounts, transactions, interestTransactions, history, inBalance: byDay(st.inBalance),
     pendingWithTransfers: shaped.filter(t => t.pending && !t.plaid_deleted && t.date >= pendingFrom),
   };
 }
 
-module.exports = { MATCH_WINDOW_DAYS, matchRows, livePairs, rejoin, shapeRow, rowName, accountsOf, assemble, dnum, dstr };
+module.exports = { MATCH_WINDOW_DAYS, matchRows, livePairs, rejoin, shapeRow, rowId, rowName, accountsOf, assemble, dnum, dstr };

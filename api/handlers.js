@@ -274,10 +274,11 @@ async function importPush(store, push) {
     counts[name] = { upsert: up, delete: del, replace: !!p.replace };
     if (up || del || p.replace) changed.push(SERIES_KEY[name]);
   }
-  for (const [key, body] of Object.entries(push.docs || {})) {
-    await store.putDoc(key, key === 'imports/holdings' ? INV.text(body) : JSON.stringify(body, null, 2) + '\n', {});
+  const DONE = 'imports/banks', docs = push.docs || {}, put = async key => {
+    await store.putDoc(key, key === 'imports/holdings' ? INV.text(docs[key]) : JSON.stringify(docs[key], null, 2) + '\n', {});
     changed.push(key);
-  }
+  };
+  for (const key of Object.keys(docs)) if (key !== DONE) await put(key);
   const openings = push.openings && typeof push.openings === 'object' ? push.openings : null;
   if (openings && Object.keys(openings).length) {
     for (let attempt = 0; attempt < 3; attempt++) {
@@ -298,6 +299,7 @@ async function importPush(store, push) {
       if (r.conflict === undefined) { changed.push('budgets/periods'); counts.openings = n; break; }
     }
   }
+  if (DONE in docs) await put(DONE);
   return out(200, { ok: true, counts }, [...new Set(changed)]);
 }
 

@@ -101,14 +101,17 @@ function applyOpenings(S) {
   for (const p of periods) {
     const L = local[p.id];
     if (!p.opening || !p.opening.auto || !L || !L.pending) continue;
-    const gone = L.pending.filter(x => dropped.has(x.id));
-    if (!gone.length) continue;
-    const amt = gone.reduce((a, x) => a + x.amount, 0);
+    const corrected = p.opening.dropped || [], all = L.pending.filter(x => dropped.has(x.id) && !corrected.includes(x.id));
+    if (!all.length) continue;
+    const gone = all.filter(x => !x.inBalance), inReading = all.filter(x => x.inBalance), amt = gone.reduce((a, x) => a + x.amount, 0), on = new Date().toISOString().slice(0, 10);
+    p.opening.dropped = corrected.concat(all.map(x => x.id));
     p.opening.pendingNet = Math.round((p.opening.pendingNet - amt) * 100) / 100;
     const byAcct = p.opening.pendingByAccount;
     if (byAcct) for (const x of gone) { if (!x.account) { delete p.opening.pendingByAccount; break; } byAcct[x.account] = Math.round(((byAcct[x.account] || 0) - x.amount) * 100) / 100; }
-    p.opening.corrections = (p.opening.corrections || []).concat([`${new Date().toISOString().slice(0, 10)}: the bank dropped ${gone.length} pending item${gone.length === 1 ? '' : 's'} (${money(Math.abs(amt))} ${amt < 0 ? 'in' : 'out'}) counted in the opening, so it was taken back out.`]);
-    L.pending = L.pending.filter(x => !dropped.has(x.id));
+    for (const x of inReading) p.opening.accounts[x.account] = Math.round((p.opening.accounts[x.account] + x.amount) * 100) / 100;
+    p.opening.corrections = (p.opening.corrections || []).concat(
+      gone.length ? `${on}: the bank dropped ${gone.length} pending item${gone.length === 1 ? '' : 's'} ($${money(Math.abs(amt))} ${amt < 0 ? 'in' : 'out'}) counted in the opening, so it was taken back out.` : [],
+      inReading.map(x => `${on}: the bank dropped a charge of $${money(x.amount)} that ${x.name}’s balance held in the opening, so it was put back into that balance.`));
     changes.push(`${p.label}: a pending item the bank dropped was taken out of the opening.`);
   }
   if (!changes.length) return [];

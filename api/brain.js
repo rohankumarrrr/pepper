@@ -204,7 +204,7 @@ async function pull(ctx) {
     if (kept.changed) { accountsNow = JSON.stringify(Object.assign({}, accountsDoc, { accounts: ledgerAccounts }), null, 2) + '\n'; co.F.writeAtomic('profile/accounts.json', accountsNow); }
     const b = BUILD.build({ st, today, catMap, overrides: (read('budgets/txn-overrides.json') || {}).overrides || {}, ledgerAccounts,
       billList: read('budgets/bill-list.json'), programs: (read('profile/local/rewards.json') || {}).programs, expenses: await API.expenseList(co.F), matchAccounts: SUM.matchAccounts });
-    const input = BUILD.finishInput(SUM.summaryInput({ today }, b.g, read), b, ledgerAccounts, SUM.matchAccounts);
+    const input = BUILD.finishInput(SUM.summaryInput({ today, timeZone: ctx.timeZone }, b.g, read), b, ledgerAccounts, SUM.matchAccounts);
     summary = SUM.summarize(input);
     extra = summary._accounts; delete summary._accounts;
     summary.bills = b.bills; summary.billSuggest = b.billSuggest;
@@ -240,10 +240,10 @@ async function pull(ctx) {
     if (!unchanged) IMPORT.importSummary(summary, { from: 'pepper', source: 'app', fingerprint, relabel: stored });
 
     const c = await changes(co);
+    for (const [blob, text] of Object.entries(c.local)) await store.putBlob(blob, text);
     out = await API.importPush(store, c.push);
     if (out.status >= 400) throw Object.assign(new Error(out.text), { code: 'bad_push' });
     for (const k of (out && out.changed) || []) changed.add(k);
-    for (const [blob, text] of Object.entries(c.local)) await store.putBlob(blob, text);
     if (accountsNow) { const r = await API.data(store, { method: 'PUT', key: 'profile/accounts', body: accountsNow }); if (r.status < 400) changed.add('profile/accounts'); }
   } finally { IO.use(null); }
 

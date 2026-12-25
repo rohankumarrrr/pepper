@@ -5,6 +5,7 @@ const dstr = n => new Date(n * DAY).toISOString().slice(0, 10);
 const localDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 const EV = require('../../core/events.js');
 const INV = require('../../core/investments.js');
+const { chargesInBalance } = require('./held.js');
 const TAX_PAYMENT = /\birs\b|us ?treas|usataxpymt|dept?\.? of rev|department of revenue|franchise tax|div(ision)? of tax|taxation|\btax pay|nys dtf|nj div|comptroller/i;
 const RATE_CYCLES = 6, CYCLE_OFF_APY = 0.10, DEPOSIT_DAYS = 120;
 const depositsFrom = today => dstr(dnum(today) - DEPOSIT_DAYS);
@@ -126,17 +127,10 @@ function interestAccount(o) {
 }
 
 function heldInCardBalance(card, pendingRows) {
-  if (card.account_type !== 'credit' || !(+card.limit > 0) || !(+card.available_balance > 0) || card.current_balance == null) return [];
-  const cents = v => Math.round(v * 100), charges = pendingRows.filter(r => r.amount > 0);
-  const stillPendingAtBank = cents(+card.limit - +card.current_balance - +card.available_balance);
-  const held = charges.reduce((a, r) => a + cents(r.amount), 0) - stillPendingAtBank;
-  if (held <= 0) return [];
-  const reachedFrom = new Map([[0, null]]);
-  for (const r of charges) { const c = cents(r.amount); for (const s of [...reachedFrom.keys()]) if (s + c <= held && !reachedFrom.has(s + c)) reachedFrom.set(s + c, [s, r]); }
-  const rows = [];
-  if (reachedFrom.has(held)) for (let s = held; s; s = reachedFrom.get(s)[0]) rows.push(reachedFrom.get(s)[1]);
-  return rows;
+  if (card.account_type !== 'credit') return [];
+  return chargesInBalance({ limit: card.limit, available: card.available_balance, current: card.current_balance }, pendingRows.filter(r => r.amount > 0)) || [];
 }
+const dayOf = (at, timeZone) => (!timeZone || String(at || '').length <= 10 ? String(at || '').slice(0, 10) : new Intl.DateTimeFormat('en-CA', { timeZone, year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date(at)));
 
 const ROWS_KEPT_DAYS = 400;
 function summarize(input) {
@@ -310,19 +304,31 @@ function summarize(input) {
   const openings = [];
   for (const p of periods || []) {
     if ((p.opening && p.opening.accounts) || p.start > today) continue;
-    const before = dstr(dnum(p.start) - 1), accts = {}, gaps = [];
+    const before = dstr(dnum(p.start) - 1), accts = {}, readOn = {}, gaps = [];
     for (const L of ledgerAccounts.filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card'))) {
       const days = Object.keys(series[L.id] || {}).filter(d => d <= before).sort();
-      if (days.length) accts[L.id] = series[L.id][days[days.length - 1]]; else gaps.push(L.id);
+      if (days.length) { readOn[L.id] = days[days.length - 1]; accts[L.id] = series[L.id][readOn[L.id]]; } else gaps.push(L.id);
     }
     if (gaps.length || !Object.keys(accts).length) { openings.push({ period: p.id, missing: gaps }); continue; }
-    const pend = transactions.filter(t => spendAccount(t.account_id) && !t.plaid_deleted && String(t.date).slice(0, 10) < p.start
-      && (t.pending || String(t.created_timestamp || '').slice(0, 10) >= p.start));
+    const cantTell = {}, neverPosted = {}, inReading = [], putBack = (L, v) => { neverPosted[L.id] = round2((neverPosted[L.id] || 0) + v); };
+    const pend = transactions.flatMap(t => {
+      const L = M.byAccount[t.account_id], on = L && readOn[L.id], date = String(t.date).slice(0, 10), amount = +t.amount || 0;
+      if (!on || date >= p.start) return [];
+      const held = L.bucket === 'card' ? ((input.inBalance || {})[t.account_id] || {})[on] : {}, had = (held || {})[t.transaction_id];
+      if (t.plaid_deleted) { if (t.pending && had !== undefined) putBack(L, had); return []; }
+      if (!(t.pending || dayOf(t.created_timestamp, input.timeZone) > on)) return [];
+      if (t.pending && had !== undefined) inReading.push({ id: t.transaction_id, amount: Math.min(had, amount), account: L.id, inBalance: true, name: L.name });
+      if (!held && amount > 0 && date <= on) cantTell[L.id] = round2((cantTell[L.id] || 0) + amount);
+      if (had > amount) putBack(L, had - amount);
+      return had === undefined ? [t] : round2(amount - had) > 0 ? [Object.assign({}, t, { amount: round2(amount - had) })] : [];
+    });
+    for (const [id, v] of Object.entries(neverPosted)) accts[id] = round2(accts[id] + v);
+    const read = [...new Set(Object.values(readOn))].sort().pop(), older = ledgerAccounts.filter(L => readOn[L.id] < read);
     openings.push({
       period: p.id, asOf: p.start, accounts: accts, pendingNet: round2(pend.reduce((a, t) => a + (+t.amount || 0), 0)),
       pendingByAccount: pend.reduce((o, t) => { const id = M.byAccount[t.account_id].id; o[id] = round2((o[id] || 0) + (+t.amount || 0)); return o; }, {}),
-      pendingItems: pend.map(t => ({ id: t.transaction_id, amount: round2(+t.amount || 0), account: M.byAccount[t.account_id].id })),
-      source: `Bank balances at the end of ${before}${pend.length ? `, less ${pend.length} charge${pend.length === 1 ? '' : 's'} from before the period that weren’t in them yet` : ''}`,
+      pendingItems: pend.map(t => ({ id: t.transaction_id, amount: round2(+t.amount || 0), account: M.byAccount[t.account_id].id })).concat(inReading),
+      source: `Bank balances as last read on ${read}${older.length ? ` (${older.map(L => `${L.name}’s is from ${readOn[L.id]}`).join(', ')})` : ''}${pend.length ? `, less ${pend.length} charge${pend.length === 1 ? '' : 's'} from before the period that ${pend.length === 1 ? 'wasn' : 'weren'}’t in them yet` : ''}${ledgerAccounts.filter(L => cantTell[L.id]).map(L => `. Pepper couldn’t tell whether ${L.name}’s balance already held $${cantTell[L.id].toFixed(2)} of that. If it did, this opening is too low by that much`).join('')}${ledgerAccounts.filter(L => neverPosted[L.id]).map(L => `. ${L.name}’s balance held $${neverPosted[L.id].toFixed(2)} of charges that never posted, so that was put back`).join('')}`,
     });
   }
 
@@ -413,7 +419,7 @@ function summaryInput(o, g, read) {
   const claims = claimsOf(((read('plans/events.json') || {}).plan || {}).events || []);
   const taken = assignClaims(g.transactions, claims);
   return {
-    today: o.today, pulledAt: new Date().toISOString(), cacheInfo: g.cacheInfo, connections: g.connections, accounts: g.accounts, history: g.history, transactions: g.transactions, interestTransactions: g.interestTransactions, pendingWithTransfers: g.pendingWithTransfers, holdings: g.holdingsRaw,
+    today: o.today, timeZone: o.timeZone || null, inBalance: g.inBalance, pulledAt: new Date().toISOString(), cacheInfo: g.cacheInfo, connections: g.connections, accounts: g.accounts, history: g.history, transactions: g.transactions, interestTransactions: g.interestTransactions, pendingWithTransfers: g.pendingWithTransfers, holdings: g.holdingsRaw,
     catMap: Object.assign(read('budgets/category-map.json'), { claims, claimed: taken, txnOverrides: (read('budgets/txn-overrides.json') || {}).overrides || {} }),
     ledgerAccounts: read('profile/accounts.json').accounts,
     periods: ((read('budgets/periods.json') || {}).plan || {}).periods || [],

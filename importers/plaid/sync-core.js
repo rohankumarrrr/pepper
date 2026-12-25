@@ -1,3 +1,5 @@
+const { chargesInBalance } = require('../bank/held.js');
+const { rowId } = require('./adapt.js');
 // External: Plaid serves only current balances and holdings, with no history.
 function plaidClient({ clientId, secret, base = 'https://production.plaid.com', fetchImpl = fetch }) {
   return async function call(pathname, body) {
@@ -7,7 +9,7 @@ function plaidClient({ clientId, secret, base = 'https://production.plaid.com', 
     return j;
   };
 }
-const emptyStore = () => ({ version: 1, syncedAt: null, items: {}, accounts: {}, transactions: {}, removed: {}, balances: {}, liabilities: {}, holdings: {}, holdingDays: {} });
+const emptyStore = () => ({ version: 1, syncedAt: null, items: {}, accounts: {}, transactions: {}, removed: {}, balances: {}, inBalance: {}, liabilities: {}, holdings: {}, holdingDays: {} });
 const localDay = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
 
 function logoFields(t) {
@@ -102,6 +104,14 @@ const NOT_OFFERED = /INVALID_PRODUCT|PRODUCTS_NOT_SUPPORTED|NO_LIABILITY_ACCOUNT
 const isRefusal = e => FIGURE_STEPS.includes(e.step) && !NOT_OFFERED.test(e.code);
 const lastErrors = S => ((S.last && S.last.errors) || []).map(said => { const [step, code] = said.split(': '); return { step, code }; });
 const lastReadInFull = S => (lastErrors(S).some(isRefusal) ? null : S.syncedAt || null);
+const HELD_DAYS = 60;
+function noteHeld(store, nowISO, today) {
+  for (const [id, a] of Object.entries(store.accounts).filter(([, x]) => x.type === 'credit' && x.at === nowISO && x.current != null)) {
+    const pending = Object.values(store.transactions).filter(t => t.account_id === id && t.pending && +t.amount > 0), rowsRead = lastReadInFull(store.items[a.item_id]) === nowISO;
+    const held = rowsRead ? chargesInBalance(a, pending) : null, kept = Object.entries(store.inBalance[id] || {}).filter(([d]) => d >= nextDay(today, -HELD_DAYS));
+    store.inBalance[id] = Object.assign(Object.fromEntries(kept), { [today]: held && Object.fromEntries(held.map(t => [rowId(t), t.amount])) });
+  }
+}
 async function syncItem(ctx, store, item, now, day) {
   const S = store.items[item.item_id] = Object.assign(store.items[item.item_id] || {}, { institution: item.institution, institution_id: item.institution_id, added: item.added || null });
   const since = lastReadInFull(S), kept = since ? { since } : S.unread || { since, from: now.toISOString(), never: !S.syncedAt };
@@ -167,6 +177,7 @@ async function syncAll(io, opts) {
   }
   store.syncedAt = now.toISOString();
   if (io.settle) io.settle(store);
+  noteHeld(store, store.syncedAt, (opts && opts.today) || localDay(now));
   await io.save(store);
   return { store, errors, added, removed };
 }
