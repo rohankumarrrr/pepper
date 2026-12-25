@@ -17,7 +17,7 @@ const A = require('../importers/plaid/adapt.js');
 const AC = require('../importers/plaid/accounts.js');
 const Starter = require('./starter.js');
 const { ASKS_BANKS } = require('./pulls.js');
-const { BLOB_KEYS: K } = require('./blobs.js');
+const { BLOB_KEYS: K, objectIn, unreadable } = require('./blobs.js');
 
 const ROOT = '/pepper';
 const SERIES_KEY = { daily: r => r.date + '|' + r.key, actuals: r => r.month + '|' + r.cat, balances: r => r.date + '|' + r.account, netWorth: r => r.date, transactions: r => r.id };
@@ -30,6 +30,7 @@ const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return df
 const disconnect = (ctx, itemId) => CN.oneAtATime(async () => {
   const { store, plaid } = ctx, items = await CN.itemsOf(store), item = items.find(i => i.item_id === itemId), token = (await CN.readable(store, plaid) || {})[itemId];
   if (!item) throw Object.assign(new Error('Pepper has no such connection.'), { code: 'unknown', status: 404 });
+  await loadStored(store);
   if (token) {
     try { await SYNC.plaidClient(Object.assign({ fetchImpl: ctx.fetchImpl || fetch }, plaid))('/item/remove', { access_token: token }); }
     catch (e) { if (!/^(ITEM_NOT_FOUND|INVALID_ACCESS_TOKEN)$/.test(e.code)) throw e; }
@@ -37,9 +38,9 @@ const disconnect = (ctx, itemId) => CN.oneAtATime(async () => {
   const left = items.filter(i => i !== item);
   await CN.dropToken(store, plaid, itemId, left.length);
   await store.putBlob(K.items, JSON.stringify(left));
-  const { st, parts } = await loadPlaid(store);
+  const { st, save } = await loadPlaid(store);
   if (st.items[itemId]) st.items[itemId].removed = true;
-  await savePlaid(store, st, parts, dayIn(ctx.timeZone, ctx.now));
+  await save(st, dayIn(ctx.timeZone, ctx.now));
   await closeAccounts(store, st, id => (st.accounts[id] || {}).item_id === itemId);
   return item;
 });
@@ -61,19 +62,28 @@ function splitStore(st) {
   for (const [y, rows] of Object.entries(byYear)) out[K.storeTxns + y] = JSON.stringify(rows);
   return out;
 }
+const isYear = k => k.startsWith(K.storeTxns), and = list => list.join(', ').replace(/, ([^,]*)$/, ' and $1');
+function whatIsIn(keys) {
+  const years = keys.filter(isYear).map(k => k.slice(K.storeTxns.length));
+  return and([keys.includes(K.storeState) && 'your accounts and balances', years.length && `your ${and(years)} transactions`, keys.includes(K.storeRemoved) && 'the charges your banks took back',
+    keys.some(k => !isYear(k) && k !== K.storeState && k !== K.storeRemoved) && 'a part it doesn\'t know'].filter(Boolean));
+}
 async function loadPlaid(store) {
-  const parts = await store.getBlobs(K.store), st = SYNC.emptyStore();
-  if (parts[K.storeState]) Object.assign(st, parse(parts[K.storeState], {}));
-  st.removed = parse(parts[K.storeRemoved] || '{}', {});
-  st.transactions = {};
-  for (const [k, t] of Object.entries(parts)) if (k.startsWith(K.storeTxns)) Object.assign(st.transactions, parse(t, {}));
-  return { st, parts };
+  const parts = await store.getBlobs(K.store), read = Object.fromEntries(Object.entries(parts).map(([k, t]) => [k, objectIn(t)])), broken = Object.keys(parts).filter(k => !read[k]);
+  if (broken.length) throw unreadable(whatIsIn(broken));
+  const st = Object.assign(SYNC.emptyStore(), read[K.storeState], { removed: read[K.storeRemoved] || {}, transactions: Object.assign({}, ...Object.keys(read).filter(isYear).map(k => read[k])) });
+  return { st, save: (now, today) => savePlaid(store, now, parts, today) };
+}
+async function loadStored(store) {
+  const loaded = await loadPlaid(store);
+  await SF.stored(store);
+  return loaded;
 }
 async function savePlaid(store, st, parts, today) {
   const cut = new Date(Date.parse(today) - 150 * 864e5).toISOString().slice(0, 10);
   for (const [id, t] of Object.entries(st.removed || {})) if (String(t.date) < cut) delete st.removed[id];
   const out = splitStore(st);
-  await store.saveBlobsTogether(Object.fromEntries(Object.entries(out).filter(([k, v]) => parts[k] !== v)), Object.keys(parts).filter(k => !(k in out)));
+  await store.saveBlobsTogether(Object.fromEntries(Object.entries(out).filter(([k, v]) => parts[k] !== v)), Object.keys(parts).filter(k => isYear(k) && !(k in out)));
 }
 
 const cell = (v, col) => (col === 'complete' || col === 'active' ? String(v === true || v === 1 || v === 'true') : v == null || v === '' ? '' : typeof v === 'number' ? (Number.isInteger(v) ? String(v) : v.toFixed(2)) : String(v));
@@ -150,14 +160,13 @@ async function pull(ctx) {
   await CN.settled();
   const R = await ready(store, ctx.plaid);
   if (!R.ready) throw Object.assign(new Error(`Pepper still needs ${R.missing[0]}`), { code: 'not_set_up' });
+  const items = await CN.itemsOf(store), loaded = await loadStored(store), stored = ctx.source === 'relabel';
   await Starter.start(store);
-  const items = await CN.itemsOf(store);
 
-  const loaded = await loadPlaid(store), stored = ctx.source === 'relabel';
   const call = stored ? async () => { throw Object.assign(new Error('A relabel reads what Pepper already has from Plaid'), { code: 'stored' }); } : SYNC.plaidClient(Object.assign({ fetchImpl: ctx.fetchImpl || fetch }, ctx.plaid));
   const tokens = stored ? {} : await CN.tokens(store, ctx.plaid);
   const synced = stored ? { store: loaded.st, added: 0, removed: 0, errors: [] } : await SYNC.syncAll({ call, token: id => tokens[id] || null, items: () => items,
-    load: () => loaded.st, settle: A.rejoin, save: st => savePlaid(store, st, loaded.parts, today) }, { now, today });
+    load: () => loaded.st, settle: A.rejoin, save: st => loaded.save(st, today) }, { now, today });
   const refused = synced.errors.filter(e => ['token', 'item', 'accounts', 'transactions'].includes(e.step) && !CN.NOT_OFFERED.test(e.code)), codes = [...new Set(refused.map(e => e.code))].join(', ');
   const sfr = await SF.read(store, ctx.plaid && ctx.plaid.secret, { fetchImpl: ctx.fetchImpl, now, timeZone: ctx.timeZone, pressed: ASKS_BANKS.has(ctx.source), ask: !stored });
   const answered = sfr.read && !sfr.read.gone && !(sfr.asked && !(sfr.read.last || {}).ok);
@@ -252,4 +261,4 @@ async function pull(ctx) {
   return { ok: true, unchanged, pulls, summary: report, changed: [...changed] };
 }
 
-module.exports = { pull, ready, pullsNow, disconnect, picture, checkout, changes, writeSeries, splitStore, loadPlaid, savePlaid, dayIn, SERIES_KEY };
+module.exports = { pull, ready, pullsNow, disconnect, picture, checkout, changes, writeSeries, splitStore, loadPlaid, loadStored, dayIn, SERIES_KEY };

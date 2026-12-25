@@ -7,4 +7,11 @@ const BLOB_KEYS = {
   journal: 'hub/journal',
 };
 
-module.exports = { BLOB_KEYS };
+function objectIn(text) {
+  let o = null;
+  try { o = JSON.parse(text); } catch (e) {  }
+  return o && typeof o === 'object' && !Array.isArray(o) ? o : null;
+}
+const unreadable = what => Object.assign(new Error(`Pepper can't read some of the bank data it saved: ${what}. So it asked no bank and changed nothing. Its database has to go back to a time when it could; the README says how.`), { code: 'unreadable', status: 409 });
+
+module.exports = { BLOB_KEYS, objectIn, unreadable };

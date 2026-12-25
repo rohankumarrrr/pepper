@@ -1,7 +1,7 @@
 'use strict';
 const LB = require('../core/labels.js');
 const CN = require('./connections.js');
-const { BLOB_KEYS: K } = require('./blobs.js');
+const { BLOB_KEYS: K, objectIn, unreadable } = require('./blobs.js');
 
 const CAP_PER_DAY = 20, TIMED_EVERY_MS = 2 * 3600e3, PRESSED_EVERY_MS = 10 * 60e3, WINDOW_DAYS = 45, KEEP_DAYS = 400, TIMEOUT_MS = 30000, PAIR_DAYS = 5, UNLISTED_NOTE_DAYS = 14;
 const DAY_MS = 864e5;
@@ -49,15 +49,22 @@ async function claim(setupToken, fetchImpl) {
 }
 
 const freshRead = (conn, at, timeZone) => ({ conn, connectedAt: at, from: dayIn(timeZone, new Date(at)), last: null, lastOkAt: null, connections: {}, accounts: {} });
+async function stored(store) {
+  const text = await store.getBlob(K.sfRead), kept = text == null ? null : objectIn(text);
+  if (text != null && !kept) throw unreadable('what SimpleFIN sent');
+  return kept;
+}
 async function connect(store, secret, setupToken, o) {
+  await stored(store);
   const now = (o && o.now) || new Date(), url = await claim(setupToken, (o && o.fetchImpl) || fetch), conn = crypto.randomUUID(), at = now.toISOString();
-  const kept = parse(await store.getBlob(K.sfRead), null);
+  const kept = await stored(store);
   await store.putBlob(K.sfAccess, await CN.seal(secret, { url, conn, at }));
   await store.putBlob(K.sfRead, JSON.stringify(kept ? Object.assign({}, kept, { conn, last: null, gone: false }) : freshRead(conn, at, o && o.timeZone)));
 }
 async function disconnect(store) {
+  await stored(store);
   await store.deleteBlob(K.sfAccess);
-  const kept = parse(await store.getBlob(K.sfRead), null);
+  const kept = await stored(store);
   if (kept) await store.putBlob(K.sfRead, JSON.stringify(Object.assign(kept, { gone: true })));
 }
 async function accessIn(store, secret) {
@@ -72,6 +79,14 @@ function due(asked, now, pressed, firstForAccess) {
   const gap = pressed ? PRESSED_EVERY_MS : TIMED_EVERY_MS, last = kept[kept.length - 1];
   if (!firstForAccess && last != null && t - last < gap) return { ask: false, why: 'recent', next: new Date(last + gap).toISOString() };
   return { ask: true, kept: kept.map(x => new Date(x).toISOString()) };
+}
+
+async function askedLately(store, now) {
+  const text = await store.getBlob(K.sfAsked), asked = text == null ? [] : parse(text, null);
+  if (Array.isArray(asked)) return asked;
+  const asOftenAsAllowed = Array(CAP_PER_DAY).fill(now.toISOString());
+  await store.putBlob(K.sfAsked, JSON.stringify(asOftenAsAllowed));
+  return asOftenAsAllowed;
 }
 
 function parseAccounts(body) {
@@ -127,18 +142,18 @@ function merge(prev, got, o) {
 }
 
 async function read(store, secret, o) {
-  const now = o.now || new Date(), stored = parse(await store.getBlob(K.sfRead), null), idle = { read: stored, asked: false, refused: null, next: null };
+  const now = o.now || new Date(), kept = await stored(store), idle = { read: kept, asked: false, refused: null, next: null };
   if (o.ask === false) return idle;
   const access = await accessIn(store, secret);
   if (!access) return idle;
-  const d = due(parse(await store.getBlob(K.sfAsked), []), now, !!o.pressed, !stored || stored.conn !== access.conn || !stored.last);
+  const d = due(await askedLately(store, now), now, !!o.pressed, !kept || kept.conn !== access.conn || !kept.last);
   if (!d.ask) return Object.assign(idle, { refused: d.why, next: d.next });
   await store.putBlob(K.sfAsked, JSON.stringify(d.kept.concat(now.toISOString())));
   const start = addDays(utcDay(now.getTime()), 1 - WINDOW_DAYS), got = await fetchAccounts(access, start, o.fetchImpl || fetch);
-  const base = stored && stored.conn === access.conn ? stored : freshRead(access.conn, access.at, o.timeZone);
+  const base = kept ? Object.assign({}, kept, { conn: access.conn, gone: false }) : freshRead(access.conn, access.at, o.timeZone);
   const next = merge(base, got, { at: now.toISOString(), start, readDay: dayIn(o.timeZone, now), timeZone: o.timeZone });
   const still = await accessIn(store, secret);
-  if (!still || still.conn !== access.conn) return Object.assign(idle, { read: parse(await store.getBlob(K.sfRead), null), asked: true });
+  if (!still || still.conn !== access.conn) return Object.assign(idle, { read: await stored(store), asked: true });
   await store.putBlob(K.sfRead, JSON.stringify(next));
   return Object.assign(idle, { read: next, asked: true });
 }
@@ -191,4 +206,4 @@ function withSimplefin(st, rd, today) {
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const label = d => (d ? `${MONTHS[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}` : 'an unknown day');
 
-module.exports = { CAP_PER_DAY, TIMED_EVERY_MS, PRESSED_EVERY_MS, WINDOW_DAYS, claim, connect, disconnect, due, read, withSimplefin };
+module.exports = { stored, CAP_PER_DAY, TIMED_EVERY_MS, PRESSED_EVERY_MS, WINDOW_DAYS, claim, connect, disconnect, due, read, withSimplefin };

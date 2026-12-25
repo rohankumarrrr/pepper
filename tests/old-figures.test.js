@@ -147,6 +147,34 @@ for (const [how, reason] of Object.entries(HOWS)) for (const hours of [1, 3, 12,
   assert.deepStrictEqual(alerts, old ? [`Pepper’s figures are from ${there} EST`] : reason ? ['Pepper couldn’t refresh'] : []);
 });
 
+test('stored bank data Pepper can’t read stops every pull, and Home, Settings, Refresh and the MCP server say which data it is; the bar follows after two hours', async t => {
+  const P = await after(t, 'silent', 1), why = /Pepper can(?:'|&#39;)t read some of the bank data it saved: your 2026 transactions\. So it asked no bank and changed nothing\. Its database has to go back to a time when it could; the README says how/;
+  const whole = await P.store.getBlob('plaid/store/txns/2026');
+  await P.store.putBlob('plaid/store/txns/2026', whole.slice(0, 500));
+  await P.pull(NOW - 5 * MINUTE, 'answers');
+  P.at(NOW);
+  const T = await openPage(P, OPENED);
+  assert.deepStrictEqual([T.bar(), T.status().textContent, T.note()], ['', 'Check failed', 'As of 1 hr ago']);
+  assert.match(T.text(), /Pepper couldn’t refresh/);
+  assert.match(T.text(), why);
+  await T.go('#settings');
+  assert.match(T.text(), why);
+  t.mock.method(globalThis, 'setTimeout', (f, ms, ...a) => realTimeout(f, Math.min(ms || 0, 5), ...a));
+  await P.during('answers', async () => { T.R.dom.fire('click', { closest: q => (q === '[data-refresh]' ? {} : null), matches: () => false }); await T.R.settle(); await T.R.settle(); });
+  assert.match(T.status().textContent, why);
+  assert.match((await P.tool('overview')).freshness.note, why);
+  assert.match((await P.tool('alerts')).alerts.find(a => a.id === 'pull-error').detail, why);
+  for (const [path, body] of [['link', { kind: 'bank' }], ['link', { id: 'item-1' }], ['linked', { publicToken: 'public-sandbox-invest', institution: { institution_id: 'ins_invest', name: 'Harbor' } }], ['refresh', { id: 'item-1' }], ['disconnect', { id: 'item-1' }], ['simplefin', { token: SETUP_TOKEN }], ['simplefin', { disconnect: true }]])
+    assert.match((await (await P.ask(`/api/connections/${path}`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) })).json()).message, why, `${path} ${JSON.stringify(body)} asks no bank meanwhile`);
+  await P.pull(NOW + 80 * MINUTE, 'answers');
+  T.R.setNow(NOW + 80 * MINUTE); await T.R.tick();
+  assert.strictEqual(T.bar(), `Pepper’s figures are from ${clock(NOW - HOUR)}. Pepper has tried to refresh them since then and couldn’t. Refresh`);
+  await P.store.putBlob('plaid/store/txns/2026', whole);
+  await P.pull(NOW + 85 * MINUTE, 'answers');
+  T.R.setNow(NOW + 85 * MINUTE); await T.R.tick();
+  assert.deepStrictEqual([T.bar(), T.note()], ['', 'Refreshed just now']);
+});
+
 test('a pull that found nothing new is not old, however long ago the last change was', async t => {
   for (const hours of [3, 48]) {
     const P = await after(t, 'nothing new', hours), T = await openPage(P, OPENED), F = (await P.tool('overview')).freshness;

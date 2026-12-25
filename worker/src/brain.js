@@ -43,7 +43,7 @@ export class Brain extends DurableObject {
     try {
       const p = this.plaid(), store = this.store();
       if (!p) return out;
-      const call = SYNC.plaidClient(p), tokens = await CN.tokens(store, p), st = (await BR.loadPlaid(store)).st;
+      const call = SYNC.plaidClient(p), tokens = await CN.tokens(store, p), { st } = await BR.loadStored(store);
       await Promise.all((await CN.itemsOf(store)).filter(i => tokens[i.item_id]).map(async i => {
         const r = await CN.askBank(call, tokens[i.item_id], st, i.item_id), bank = i.institution;
         if (r.asked.length) out.asked.push(bank);
@@ -91,6 +91,7 @@ export class Brain extends DurableObject {
       const p = this.plaid(), store = this.store();
       if (!p) return { ok: false, message: 'Plaid\'s keys aren\'t set up here yet.' };
       const call = SYNC.plaidClient(p);
+      await BR.loadStored(store);
       if (o && o.id) {
         const token = (await CN.tokens(store, p))[o.id];
         if (!token) return { ok: false, message: 'Pepper has no such connection.' };
@@ -104,7 +105,7 @@ export class Brain extends DurableObject {
       const p = this.plaid(), store = this.store();
       if (!p) return { ok: false, message: 'Plaid\'s keys aren\'t set up here yet.' };
       let item = null;
-      if (o && o.publicToken && !o.id) item = await CN.linked({ store, call: SYNC.plaidClient(p), plaid: p, st: (await BR.loadPlaid(store)).st }, o);
+      if (o && o.publicToken && !o.id) item = await CN.linked({ store, call: SYNC.plaidClient(p), plaid: p, st: (await BR.loadStored(store)).st }, o);
       this.readiness = null;
       const r = await this.pull('connection', true);
       await this.ctx.storage.setAlarm(Date.now() + 20 * 1000);
@@ -116,7 +117,7 @@ export class Brain extends DurableObject {
       const p = this.plaid(), store = this.store();
       const token = p ? (await CN.tokens(store, p))[id] : null;
       if (!token) return { ok: false, message: 'Pepper has no such connection.' };
-      const asked = await CN.askBank(SYNC.plaidClient(p), token, (await BR.loadPlaid(store)).st, id);
+      const asked = await CN.askBank(SYNC.plaidClient(p), token, (await BR.loadStored(store)).st, id);
       if (asked.asked.length) await new Promise(r => setTimeout(r, 7000));
       const r = await this.pull('connection');
       if (asked.asked.length) await this.ctx.storage.setAlarm(Date.now() + 75 * 1000);
@@ -129,6 +130,7 @@ export class Brain extends DurableObject {
       if (!secret) return { ok: false, message: 'Set PLAID_SECRET first: Pepper seals SimpleFIN\'s access with it.' };
       await store.ensureBlobs();
       if (this.pulls.running) await this.pulls.running.catch(() => {});
+      await BR.loadStored(store);
       if (off) await SF.disconnect(store);
       else await SF.connect(store, secret, o && o.token, { timeZone: this.env.TIME_ZONE });
       const r = await this.pull('connection', true), s = r.ok ? r.summary.simplefin || null : null, inUse = s ? s.inUse : [], problems = s ? s.errors : [];

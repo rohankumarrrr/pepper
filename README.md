@@ -149,6 +149,16 @@ Pepper estimates. It isn't a tax preparer, and nothing in it is financial or tax
 - Bank access is read-only. Pepper can't move money.
 - Never commit `worker/.dev.vars` or `pepper.config.json`. Git ignores both.
 
+**If Pepper says it can't read some of the bank data it saved,** it has stopped reading your banks so that nothing gets lost. Put the database back to a time when it still worked. That also takes back whatever you changed in Pepper since then, and the next refresh brings in the transactions you missed. Balances from the days in between don't come back.
+
+- For the Pepper you put online, run this in `worker`, with your `workerName` in place of `pepper` and a time from before the problem. Cloudflare keeps the last 7 days on its free plan and 30 on its paid one.
+
+  ```sh
+  npx wrangler d1 time-travel restore pepper --timestamp=2026-12-20T12:00:00Z -c wrangler.deploy.json
+  ```
+
+- On your computer, stop Pepper and put back `worker/.wrangler` from your own backup.
+
 Found a security problem? See [SECURITY.md](SECURITY.md).
 
 ## Work on it
