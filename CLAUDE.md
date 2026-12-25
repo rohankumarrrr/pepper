@@ -54,7 +54,7 @@ A mistake that happened twice gets a check that fails on it, at the highest leve
 | A new Pepper with no data draws every page and says what to do next | `tests/pages-setup.test.js`, `tests/onboarding.test.js` and `tests/browser/first-run.mjs` |
 | The demo runs from static files, reaches no network, and keeps its edits in the tab | `tests/demo-site.test.js` and `tests/browser/demo.mjs` |
 | A deploy never carries `DEV`, and only the owner's Access sign-in for this app gets in. With `accessTeam` or `accessAud` missing, nobody does | `tests/deploy-config.test.js`, `tests/sign-in.test.js` |
-| A changed Plaid secret never loses the bank access the old one locked | `tests/onboarding.test.js` |
+| A saved bank is never lost to another change: connecting or disconnecting a bank is refused, before Plaid is asked, when the saved access or the list of banks can't be read; connects and disconnects take turns, and a pull waits for them (`oneAtATime` and `settled` in `api/connections.js`) | `tests/connections.test.js`, and `tests/onboarding.test.js` for a changed Plaid secret |
 | A display can't look better than the state behind it: a failed check isn't a green dot, and over is "over", not "$0 under" | Judgment call |
 | Money lands in the month it's paid. Don't spread a yearly or one-off amount across months | Judgment call |
 

@@ -18,10 +18,10 @@ async function unseal(secret, text) {
   if (!o || !o.iv || !o.ct) return null;
   try { return JSON.parse(new TextDecoder().decode(await crypto.subtle.decrypt({ name: 'AES-GCM', iv: unb64(o.iv) }, await keyOf(secret), unb64(o.ct)))); } catch (e) { return null; }
 }
-const LOCKED = 'This Plaid secret can\'t open the bank access Pepper saved, because another secret locked it. Put the old PLAID_SECRET back. If you don\'t have it, disconnect each bank on Accounts and connect it again.';
+const LOCKED = 'This Plaid secret can\'t open the bank access Pepper saved, most likely because another secret locked it. Put the old PLAID_SECRET back. If you don\'t have it, disconnect each bank on Accounts and connect it again.';
 async function tokens(store, plaid) {
   const text = plaid && plaid.secret ? await store.getBlob(K.tokens) : null;
-  if (!text) return {};
+  if (text == null) return {};
   const mine = await unseal(plaid.secret, text);
   if (!mine) throw fail('locked', 409, LOCKED);
   return mine;
@@ -39,21 +39,41 @@ async function dropToken(store, plaid, itemId, banksLeft) {
   delete mine[itemId];
   await store.putBlob(K.tokens, await seal(plaid.secret, mine));
 }
-const itemsOf = async store => parse(await store.getBlob(K.items), []) || [];
+const UNREADABLE = 'Pepper can\'t read its list of connected banks, so it changed nothing. Put its database back to a time before the list broke (Cloudflare\'s D1 Time Travel does that), then try again.';
+async function itemsOf(store) {
+  const text = await store.getBlob(K.items), items = text == null ? [] : parse(text, null);
+  if (!Array.isArray(items)) throw fail('unreadable', 409, UNREADABLE);
+  return items;
+}
+const anyBank = store => itemsOf(store).then(items => items.length > 0, e => { if (e.code !== 'unreadable') throw e; return true; });
+
+let changing = Promise.resolve();
+function oneAtATime(change) {
+  const mine = changing.then(change);
+  changing = mine.catch(() => {});
+  return mine;
+}
+const settled = () => changing;
 
 async function linkToken(call, { kind, accessToken }) {
   const r = await call('/link/token/create', accessToken ? updateConfig(accessToken) : linkConfig(kind));
   return { token: r.link_token, expires: r.expiration || null };
+}
+async function linkNew({ store, call, plaid }, kind) {
+  await tokens(store, plaid);
+  await itemsOf(store);
+  return linkToken(call, { kind });
 }
 
 const sameLogin = (st, bank, accounts) => {
   const there = Object.values(st.accounts || {}).filter(a => { const i = (st.items || {})[a.item_id] || {}; return !i.removed && (i.institution_id || i.institution) === bank; });
   return accounts.some(a => there.some(b => a.subtype === b.subtype && a.mask && a.mask === b.mask));
 };
-async function linked(ctx, { publicToken, institution }) {
+const linked = (ctx, { publicToken, institution }) => oneAtATime(async () => {
   await tokens(ctx.store, ctx.plaid);
+  const items = await itemsOf(ctx.store);
   const ex = await ctx.call('/item/public_token/exchange', { public_token: publicToken });
-  const items = await itemsOf(ctx.store), name = (institution && institution.name) || 'Your bank', id = (institution && institution.institution_id) || null;
+  const name = (institution && institution.name) || 'Your bank', id = (institution && institution.institution_id) || null;
   const { accounts } = await ctx.call('/accounts/get', { access_token: ex.access_token }).catch(() => ({ accounts: [] }));
   if (sameLogin(ctx.st || {}, id || name, accounts || [])) {
     try { await ctx.call('/item/remove', { access_token: ex.access_token }); } catch (e) {  }
@@ -64,7 +84,7 @@ async function linked(ctx, { publicToken, institution }) {
   items.push(item);
   await ctx.store.putBlob(K.items, JSON.stringify(items));
   return item;
-}
+});
 
 async function askBank(call, token, st, itemId) {
   const kinds = new Set(Object.values((st && st.accounts) || {}).filter(a => a.item_id === itemId).map(a => a.type)), out = { asked: [], refused: [] };
@@ -106,4 +126,4 @@ function waiting(S, now) {
 }
 const sameConnections = d => JSON.stringify(Object.assign({}, d, { at: null, connections: ((d && d.connections) || []).map(c => Object.assign({}, c, { checkedAt: null })) }));
 
-module.exports = { seal, unseal, tokens, readable, dropToken, itemsOf, linkToken, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };
+module.exports = { seal, unseal, tokens, readable, dropToken, itemsOf, anyBank, oneAtATime, settled, linkToken, linkNew, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };

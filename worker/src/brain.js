@@ -64,7 +64,7 @@ export class Brain extends DurableObject {
       this.tell({ t: 'pull', state: r.unchanged ? 'unchanged' : 'done', source, checkedAt: Date.now(), through: r.summary.through });
       return { ok: true, unchanged: r.unchanged, summary: banks ? Object.assign({}, r.summary, { banks }) : r.summary };
     } catch (e) {
-      const message = `${e.message}${e.code && e.code !== 'not_set_up' && e.code !== 'locked' ? ` (${e.code})` : ''}`;
+      const message = `${e.message}${e.code && !/^(not_set_up|locked|unreadable)$/.test(e.code) ? ` (${e.code})` : ''}`;
       await this.ctx.storage.put('last', { ok: false, at, source, code: e.code || 'failed', message });
       this.readiness = null;
       if (e.code !== 'not_set_up') {
@@ -85,13 +85,12 @@ export class Brain extends DurableObject {
       const p = this.plaid(), store = this.store();
       if (!p) return { ok: false, message: 'Plaid\'s keys aren\'t set up here yet.' };
       const call = SYNC.plaidClient(p);
-      const tokens = await CN.tokens(store, p);
       if (o && o.id) {
-        const token = tokens[o.id];
+        const token = (await CN.tokens(store, p))[o.id];
         if (!token) return { ok: false, message: 'Pepper has no such connection.' };
         return Object.assign({ ok: true }, await CN.linkToken(call, { accessToken: token }));
       }
-      return Object.assign({ ok: true }, await CN.linkToken(call, { kind: o && o.kind }));
+      return Object.assign({ ok: true }, await CN.linkNew({ store, call, plaid: p }, o && o.kind));
     } catch (e) { return { ok: false, code: e.code || 'failed', message: e.message }; }
   }
   async linked(o) {

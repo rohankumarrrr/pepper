@@ -27,7 +27,7 @@ const LOCAL = { [K.openings]: 'budgets/local/openings.json' };
 const dayIn = (tz, now) => new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(now || new Date());
 const sha1 = async text => [...new Uint8Array(await crypto.subtle.digest('SHA-1', new TextEncoder().encode(text)))].map(b => b.toString(16).padStart(2, '0')).join('');
 const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return dflt; } };
-async function disconnect(ctx, itemId) {
+const disconnect = (ctx, itemId) => CN.oneAtATime(async () => {
   const { store, plaid } = ctx, items = await CN.itemsOf(store), item = items.find(i => i.item_id === itemId), token = (await CN.readable(store, plaid) || {})[itemId];
   if (!item) throw Object.assign(new Error('Pepper has no such connection.'), { code: 'unknown', status: 404 });
   if (token) {
@@ -42,7 +42,7 @@ async function disconnect(ctx, itemId) {
   await savePlaid(store, st, parts, dayIn(ctx.timeZone, ctx.now));
   await closeAccounts(store, st, id => (st.accounts[id] || {}).item_id === itemId);
   return item;
-}
+});
 async function closeAccounts(store, st, gone) {
   const doc = await store.getDoc('profile/accounts');
   if (!doc) return;
@@ -137,7 +137,7 @@ const NEEDS = {
   bank: 'a bank. Connect one on Accounts.',
 };
 async function ready(store, plaid) {
-  const needs = !plaid || !plaid.clientId || !plaid.secret ? 'keys' : !(await CN.itemsOf(store)).length ? 'bank' : null;
+  const needs = !plaid || !plaid.clientId || !plaid.secret ? 'keys' : !(await CN.anyBank(store)) ? 'bank' : null;
   return { ready: !needs, needs, missing: needs ? [NEEDS[needs]] : [] };
 }
 
@@ -145,6 +145,7 @@ const LOCAL_DOCS = { review: d => JSON.stringify(Object.assign({}, d, { at: null
 async function pull(ctx) {
   const store = ctx.store, now = ctx.now || new Date(), today = dayIn(ctx.timeZone, now), nowISO = now.toISOString();
   await store.ensureBlobs();
+  await CN.settled();
   const R = await ready(store, ctx.plaid);
   if (!R.ready) throw Object.assign(new Error(`Pepper still needs ${R.missing[0]}`), { code: 'not_set_up' });
   await Starter.start(store);
