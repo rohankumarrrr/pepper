@@ -279,7 +279,7 @@ const TOOLS = [
         startingPlan: A.startingPlan,
         setAside: (A.reserves || []).map(r => Object.assign(pick(r, ['label', 'date', 'total', 'reserved', 'spent', 'left', 'over', 'closed', 'reimbursed']),
           r.owes ? { payback: Object.assign({ from: r.payback.from || null, amount: r.owes, by: r.payback.by || null, paidBack: r.paidBack, owed: r.owed }, r.payback.for ? { for: r.payback.for } : {}) } : {})),
-        expectedIn: (A.incoming || []).map(x => pick(x, ['label', 'kind', 'date', 'amount', 'received', 'receivedOn', 'receivedAmount', 'includes']))
+        expectedIn: (A.incoming || []).map(x => Object.assign(pick(x, ['label', 'kind', 'date', 'amount', 'received', 'receivedOn', 'receivedAmount', 'includes']), x.receivedSoFar && !x.received ? { receivedAmount: x.receivedSoFar, stillToCome: BU.stillToCome(x) } : {}))
           .concat((A.reserves || []).filter(r => r.owes).map(r => ({ label: `${r.payback.from || 'Paid back'}: ${r.payback.for || r.label}`, kind: 'payback', date: r.payback.by || null, amount: r.owes, received: r.owed <= 0.5, receivedAmount: r.paidBack }))),
         warnings: A.flags.map(f => ({ level: f.level, text: f.text })),
         periods: P.periods().map(x => ({ id: x.id, label: x.label, start: x.start, end: x.end, planned: !!x.virtual })),

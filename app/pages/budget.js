@@ -1,6 +1,6 @@
 (function () {
 'use strict';
-const U = window.UI, OV = window.Overview, BP = window.BudgetPage, SR = window.Search, { esc } = U;
+const U = window.UI, OV = window.Overview, B = window.Budget, BP = window.BudgetPage, SR = window.Search, { esc } = U;
 let OPEN = null, WANT = null, wired = false, spentMode = 'cum';
 
 const listOf = bc => (((bc.doc && bc.doc.plan) || {}).periods || []).slice().sort((a, b) => (a.start < b.start ? -1 : 1));
@@ -293,7 +293,7 @@ function receipt(M) {
       + rs(`Assigned to categories${Math.abs(Tt.unallocated) >= 1 ? `, ${cents(Math.abs(Tt.unallocated))} ${Tt.unallocated > 0 ? 'buffer' : 'over'}` : ''}`, alloc);
   }
   const c = A.now.cash, P = c.parts, gap = c.ledger != null && Math.abs(c.fromBalances - c.ledger) >= 25;
-  const still = A.incoming.filter(x => !x.received).map(x => ({ label: x.label, amount: Math.max(0, x.amount - (x.receivedSoFar || 0)) })).filter(x => x.amount > 0.005)
+  const still = A.incoming.map(x => ({ label: x.label, amount: B.stillToCome(x) })).filter(x => x.amount > 0.005)
     .concat(A.reserves.filter(r => r.owed > 0.005).map(r => ({ label: `${r.payback.from || 'Paid back'}: ${r.payback.for || r.label}`, amount: r.owed })));
   const held = A.reserves.filter(r => r.left > 0.005);
   const cash = P ? rl(`Cash on ${U.dateLabel(P.from)}`, P.opening) + A.opening.rows.map(r => rs(esc(r.name), r.balance)).join('')
@@ -329,8 +329,7 @@ function onItsWay(M) {
         + (x.estimate ? `<div class="b-nest">${x.earned >= 0.005 ? `<div class="row"><span class="grow sub">Earned so far</span><span class="amt">${cents(x.earned)}</span></div>` : ''}<div class="row"><span class="grow sub">More by ${U.dateLabel(x.cycleTo)}</span><span class="amt">${cents(x.projected)}</span></div></div>` : ''));
       return;
     }
-    const left = Math.max(0, x.amount - (x.receivedSoFar || 0));
-    rows.push(U.row({ button: `data-inc="${k}"`, lead: `<span class="circ" style="--h:var(--good)">${U.icon('coins')}</span>`, name: esc(x.label), sub: `${x.received ? 'Received' : x.estimate ? (x.kind === 'vest' ? 'After tax' : 'From your plan') : 'Expected'}${x.date ? ` ${U.dateLabel(x.date)}` : ''}`, amt: cents(x.received ? x.amount : left), tail: x.estimate ? U.badge('estimate') : '' }));
+    rows.push(U.row({ button: `data-inc="${k}"`, lead: `<span class="circ" style="--h:var(--good)">${U.icon('coins')}</span>`, name: esc(x.label), sub: `${x.received ? 'Received' : x.estimate ? (x.kind === 'vest' ? 'After tax' : 'From your plan') : 'Expected'}${x.date ? ` ${U.dateLabel(x.date)}` : ''}`, amt: cents(x.received ? x.amount : B.stillToCome(x)), tail: x.estimate ? U.badge('estimate') : '' }));
   });
   for (const r of A.reserves) if (r.owes && r.owed > 0.5) rows.push(U.row({ lead: `<span class="circ" style="--h:var(--good)">${U.icon('arrow')}</span>`, name: esc(`${r.payback.from || 'Paid back'}: ${r.payback.for || r.label}`), sub: r.paidBack >= 0.5 ? `${whole(r.paidBack)} of their ${whole(r.owes)} back` : `their share${r.payback.by ? `, by ${U.dateLabel(r.payback.by)}` : ''}`, amt: cents(r.owed) }));
   const done = arrivedOf(A);
@@ -466,7 +465,7 @@ const PANELS = {
   inc(M, o) {
     const { A } = M, x = A.incoming[o.key];
     if (!x) return null;
-    const kv = [['Amount', cents(x.amount)]].concat(x.date ? [['Lands', U.dateLabel(x.date)]] : []).concat(x.kind === 'interest' && x.estimate ? [['Earned so far', cents(x.earned || 0)], [`More by ${U.dateLabel(x.cycleTo)}`, cents(x.projected || 0)], ['Rate', `${x.apy}% a year`]] : [])
+    const kv = [['Amount', cents(x.amount)]].concat(x.receivedSoFar && !x.received ? [['Arrived so far', cents(x.receivedSoFar)], ['Still to come', cents(B.stillToCome(x))]] : []).concat(x.date ? [['Lands', U.dateLabel(x.date)]] : []).concat(x.kind === 'interest' && x.estimate ? [['Earned so far', cents(x.earned || 0)], [`More by ${U.dateLabel(x.cycleTo)}`, cents(x.projected || 0)], ['Rate', `${x.apy}% a year`]] : [])
       .concat((x.includes || []).map(i => [i.label, cents(i.amount)]));
     if (x.estimate || x.kind === 'interest') return { title: x.label, html: `${kv.map(([k, v]) => `<div class="kv"><span class="k">${esc(k)}</span><span class="v amt">${v}</span></div>`).join('')}<p class="sub">${x.kind === 'interest' ? 'An estimate. It updates with each refresh.' : x.kind === 'vest' ? 'After tax, from your plan.' : 'From your plan; matched to your deposits as they land.'}</p>` };
     return { title: x.label, html: `${field('Name', 'data-p="row" data-k="label"', x.label)}${field('Amount', 'data-p="row" data-k="amount" step="10" inputmode="decimal"', x.amount, 'number')}

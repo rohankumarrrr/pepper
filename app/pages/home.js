@@ -50,8 +50,8 @@ function today(ctx) {
 function outlook(ctx) {
   const bs = ctx.summary(), A = bs && bs.A, T = A ? OV.todayView(A, ctx.today) : null;
   if (!T || !(T.goal > 0)) return '';
-  const ok = T.gap >= -0.5, coming = (A.incoming || []).filter(x => !x.received && x.amount > 0), held = (A.reserves || []).filter(r => r.left > 0.004);
-  const rows = coming.map(x => U.row({ name: 'On its way', sub: `${esc(x.label)}${x.date ? ` · ${U.dateLabel(x.date)}` : ''}`, amt: U.signed(x.amount - (x.receivedSoFar || 0), 2), tone: 'good' }))
+  const ok = T.gap >= -0.5, coming = (A.incoming || []).filter(x => B.stillToCome(x) > 0), held = (A.reserves || []).filter(r => r.left > 0.004);
+  const rows = coming.map(x => U.row({ name: 'On its way', sub: `${esc(x.label)}${x.date ? ` · ${U.dateLabel(x.date)}` : ''}`, amt: U.signed(B.stillToCome(x), 2), tone: 'good' }))
     .concat(held.map(r => U.row({ name: 'Set aside', sub: `${esc(r.label)}${r.date ? `, ${U.dateLabel(r.date)}` : ''}`, amt: U.money(r.left, 2) })))
     .concat(Math.abs(A.totals.spare || 0) >= 1 ? [U.row({ name: A.totals.spare > 0 ? 'Unassigned' : 'Short of the lines', sub: A.totals.spare > 0 ? 'Not in any category yet' : 'Re-plan to bring them in line', amt: U.money(Math.abs(A.totals.spare), 2), tone: A.totals.spare > 0 ? '' : 'bad' })] : []);
   return U.card({ title: `Cash on ${U.dateLabel(T.goalDate)}`, more: ['How it’s worked out', `#budget/${encodeURIComponent(A.period.id)}`] },
@@ -163,7 +163,7 @@ function netWorth(ctx) {
   return U.card({ title: 'Net worth', more: ['Accounts', '#accounts'] },
     `<p class="figl">${U.money(N.latest, 0)} <span class="sub of"><span class="${change < 0 ? 'bad' : 'good'}">${U.signed(change, 0)}</span> since ${U.dateLabel(first.date)}</span></p>
     ${U.chart(L.W, L.H, svg, 'Net worth over the last month')}
-    <div class="nw-split">${[['Cash', N.cash], ['Invested', N.invested], ['Owed', N.owed]].map(([k, v]) => `<div><div class="lbl">${k}</div><div class="amt l">${U.money(v, 0)}</div></div>`).join('')}</div>${freedom(ctx)}`);
+    <div class="nw-split">${[['Cash', N.cash], ['Invested', N.invested], [N.owedLabel, N.owed]].map(([k, v]) => `<div><div class="lbl">${k}</div><div class="amt l">${U.money(v, 0)}</div></div>`).join('')}</div>${freedom(ctx)}`);
 }
 
 function render(el, ctx) {

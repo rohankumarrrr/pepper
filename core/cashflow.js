@@ -112,7 +112,7 @@ function cardsOf(ctx) {
     const owed = latest[a.id] ? -(+latest[a.id].balance) : 0;
     const pending = pend.filter(p => p.account === a.id && p.inBalance === false).reduce((s, p) => s + (+p.net || 0), 0);
     const left = due ? +due.left : 0;
-    const now = Math.max(0, owed - left) + pending;
+    const now = Math.max(Math.min(0, owed), owed - left) + pending;
     const c = { id: a.id, name: a.name, institution: (a.bank || {}).institution || '', spec: a.statement, lastClose: st ? st.closedOn : null,
       cycle: { amount: now, everyday: now, items: [], from: st ? addDays(st.closedOn, 1) : ctx.today }, due: [] };
     if (due) c.due.push({ card: a.id, name: a.name, closedOn: due.closedOn, dueOn: due.overdue ? ctx.today : due.dueOn, amount: r2(left), everyday: r2(left), items: [], known: true });
@@ -134,29 +134,36 @@ function sharesOf(ctx, cards) {
 }
 
 const baseId = id => String(id || '').split(/[#:]/)[0];
-const taxEvents = events => {
-  const t = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || ''));
+const taxEvents = (events, moved) => {
+  const t = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || '') && !moved(e));
   const owed = t.filter(e => +e.amount < 0);
   return { refund: t.find(e => +e.amount > 0) || null, owed, due: owed.length ? { source: owed[0].source, amount: r2(owed.reduce((a, e) => a + +e.amount, 0)) } : null };
 };
+const payOf = c => c.regular + c.signOn + c.oneTime + c.back;
+function checksComing(x, checks, list) {
+  if (!x.receivedSoFar) return list;
+  const left = B.checksToCome(x), coming = left.length ? list.filter((c, k) => left.includes(checks[k])) : list.slice(-1), total = l => l.reduce((a, c) => a + payOf(c), 0);
+  const [next, ...later] = coming, move = Math.max(-payOf(next), total(list) - x.receivedSoFar - total(coming));
+  return [Object.assign(next, { regular: r2(next.regular + move), planned: r2(next.planned + move) }), ...later];
+}
 function paychecks(ctx, S) {
-  const W = FACTS.withholding, flat = W.fed + W.ss + W.medicare, out = [];
-  for (const p of ctx.periods || []) for (const x of p.incoming || []) {
+  const W = FACTS.withholding, flat = W.fed + W.ss + W.medicare, out = [], now = ctx.forecast.period || {};
+  for (const p of ctx.periods || []) for (const x of (p.id === now.id && now.incoming) || p.incoming || []) {
     if (!/^pay-/.test(x.id || '') || x.received) continue;
-    const list = x.checks && x.checks.length ? x.checks : [{ date: x.date, regular: +x.amount || 0 }];
-    for (const c of list) {
+    const checks = x.checks && x.checks.length ? x.checks : [{ date: x.date, regular: +x.amount || 0 }];
+    out.push(...checksComing(x, checks, checks.map(c => {
       const date = businessDayOnOrBefore(c.date.slice(0, 7), +c.date.slice(8, 10));
       const signOn = c.signOnGross != null && c.signOnGross > 0 ? c.signOnGross * (1 - flat - stateBonusRate(c.workState)) + (c.perkOneTime || 0) : (+c.signOn || 0);
-      out.push({ date, regular: r2(+c.regular || 0), signOn: r2(signOn), oneTime: r2(+c.oneTime || 0), back: r2(+c.back || 0), planned: r2((+c.regular || 0) + (+c.signOn || 0) + (+c.oneTime || 0) + (+c.back || 0)), label: String(x.label || 'Pay').replace(/,.*$/, '').replace(/ pay$/i, '') });
-    }
+      return { date, overdue: p.id === now.id && date < ctx.today, regular: r2(+c.regular || 0), signOn: r2(signOn), oneTime: r2(+c.oneTime || 0), back: r2(+c.back || 0), planned: r2((+c.regular || 0) + (+c.signOn || 0) + (+c.oneTime || 0) + (+c.back || 0)), label: String(x.label || 'Pay').replace(/,.*$/, '').replace(/ pay$/i, '') };
+    })));
   }
   out.sort((a, b) => (a.date < b.date ? -1 : 1));
-  const seen = new Set(), list = out.filter(c => (seen.has(c.date) ? false : seen.add(c.date)));
+  const seen = new Set(), list = out.filter(c => (seen.has(c.date) ? false : seen.add(c.date))).map(({ overdue, ...c }) => (overdue ? Object.assign(c, { date: ctx.today }) : c));
   if (S.firstPay === 'late') {
     const next = list.filter(c => c.date >= ctx.today);
     if (next.length > 1) { const [a, b] = next; b.regular = r2(b.regular + a.regular); b.signOn = r2(b.signOn + a.signOn); b.oneTime = r2(b.oneTime + a.oneTime); b.back = r2(b.back + a.back); b.late = a.date; list.splice(list.indexOf(a), 1); }
   }
-  return list.map(c => Object.assign(c, { amount: r2(c.regular + c.signOn + c.oneTime + c.back) }));
+  return list.map(c => Object.assign(c, { amount: r2(payOf(c)) }));
 }
 
 function simulate(ctx, S, extra) {
@@ -166,7 +173,7 @@ function simulate(ctx, S, extra) {
   const fallback = biggest && share[biggest.id] > 0 ? biggest.id : 'bank';
   const evOf = id => (ctx.events || []).find(e => e.id === baseId(id)) || null;
   const whereOf = (id, ev) => { const w = S.cards[baseId(id)]; return w === 'bank' || byId[w] ? w : ev && ev.months ? 'bank' : fallback; };
-  const tax = taxEvents(ctx.events);
+  const tax = taxEvents(ctx.events, e => OV.taxMoved(e, ctx.deposits, ctx.taxPayments));
   const taxIds = new Set([tax.refund].concat(tax.owed).filter(Boolean).map(e => e.id));
 
   const latest = latestBalances(ctx.balances || []), pend = (ctx.coverage || {}).pending || [];
@@ -222,7 +229,8 @@ function simulate(ctx, S, extra) {
       if ((!c.lastClose || d > c.lastClose) && closesOn(c.spec, d)) {
         const s = { card: c.id, name: c.name, closedOn: d, dueOn: dueAfter(c.spec, d), amount: r2(c.cycle.amount), everyday: r2(c.cycle.everyday), items: c.cycle.items, amex: isAmex(c) };
         if (s.amount > 0.004) { c.due.push(s); statements.push(s); }
-        c.cycle = { amount: 0, everyday: 0, items: [], from: addDays(d, 1) };
+        const credit = Math.min(0, s.amount);
+        c.cycle = { amount: credit, everyday: credit, items: [], from: addDays(d, 1) };
       }
     }
     const owed = cards.reduce((a, c) => a + c.cycle.amount + c.due.reduce((x, s) => x + s.amount, 0), 0);
@@ -271,7 +279,7 @@ function bridgeOf(base, ctx, S) {
   const need = base.sum.need, ask = given(b.amount) ? +b.amount : need ? need.ask : 0;
   const out = { source: b.source, rest: b.rest || null, flows: [], parts: [], unneeded: !need && !(+b.amount > 0) };
   if (out.unneeded) return out;
-  const on = b.on || (need ? addDays(need.from, -1) : ctx.today), back = b.repayOn || (need && need.back) || null;
+  const on = b.on || (need ? need.by : ctx.today), back = b.repayOn || (need && need.back) || null;
   const lend = (who, amount) => {
     if (!(amount > 0)) return;
     const loan = who === 'loan', A = loan ? Math.max(amount, FACTS.amexLoan.min) : amount;

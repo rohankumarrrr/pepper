@@ -78,9 +78,7 @@ function taxAlerts(ctx) {
   if (today < open || today > addDays(deadline, 60)) return [];
   const R = T.result, back = Math.round(TX.refundParts(R).reduce((a, p) => a + p[1], 0)), refund = Math.max(0, back), owedIRS = Math.max(0, -back), owedNJ = Math.round((R.newJersey || {}).balanceDue || 0);
   const from = TX.refundParts(R).map(([n]) => (n === 'federal' ? n : TX.STATE_NAMES[n] || n)).join(' and ');
-  const after = `${Y + 1}-01-15`;
-  const refundIn = (T.deposits || []).filter(d => d.date >= after && d.amount >= 100 && (d.kind === 'tax' || /irs|treas|tax ref/i.test(d.name)));
-  const njPaid = (T.taxPayments || []).filter(p => p.date >= `${Y + 1}-01-01` && /nj|new jersey/i.test(p.name) && p.amount >= owedNJ * 0.8).length > 0;
+  const { refundIn, njPaid } = O.taxMoney(Y, { nj: owedNJ }, T.deposits, T.taxPayments);
   const filedOn = T.inputs.filed || (refundIn.length && (owedNJ <= 0 || njPaid) ? refundIn[0].date : null);
   const left = days(today, deadline), level = left <= 7 ? 'urgent' : 'warn';
   if (filedOn) {

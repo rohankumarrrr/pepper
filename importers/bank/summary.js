@@ -188,7 +188,7 @@ function summarize(input) {
     const ik = spendAccount(t.account_id) ? incomeKind(t, catMap) : null;
     if (ik !== 'other' && !(L.bucket === 'cash' && (-amount >= 20 || /Interest/i.test(cats)))) return null;
     return { id: t.transaction_id, date, amount: round2(-amount), name: t.name || t.normalized_merchant || '', account: L.id, pending: !!t.pending,
-      kind: /Payroll/i.test(cats) ? 'payroll' : /Interest/i.test(cats) ? 'interest' : /tax|treas|irs/i.test(`${cats} ${t.name}`) ? 'tax' : 'other', income: ik === 'other' };
+      kind: /Payroll/i.test(cats) ? 'payroll' : /Interest/i.test(cats) ? 'interest' : /\birs\b|\btreas(?:ury)?\b|\btax(?!i)|taxr(?:ef|fd)/i.test(`${cats} ${t.name}`) ? 'tax' : 'other', income: ik === 'other' };
   };
   const deposits = transactions.map(depositOf).filter(Boolean);
   for (const t of transactions) {

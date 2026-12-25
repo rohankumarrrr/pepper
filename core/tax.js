@@ -255,13 +255,14 @@ function withoutPlanned(I) {
 const refundParts = result => [['federal', result.chosenFederalRefund]]
   .concat(result.newYork ? [['NY', result.newYork.refund]] : [], (result.otherStates || []).filter(s => s.refund != null).map(s => [s.state, s.refund]));
 const LEDGER_IDS = ['tr', 'tnj'];
+const TAX_PAYEES = { federal: '\\birs\\b|us ?treas|usataxpymt', NY: 'nys dtf|nys tax' }, STATE_PAYEE = 'dept?\\.? of rev|department of revenue|franchise tax|comptroller';
 function ledgerEvents(result) {
   const y = result.year, $ = v => (v < 0 ? '-$' : '$') + Math.abs(Math.round(v)).toLocaleString('en-US');
   const withAotc = result.net.usedInLedger === 'withAOTC' && result.typedFederal == null, parts = refundParts(result);
   const names = parts.map(p => p[0]).join(' + '), back = Math.round(parts.reduce((a, p) => a + p[1], 0)), owes = back < 0;
   const missing = (result.otherStates || []).filter(s => s.refund == null).map(s => s.name);
   const due = { date: `${y + 1}-04`, from: `${y + 1}-02-15`, to: `${y + 1}-04-15` };
-  const out = [Object.assign({ id: 'tr', label: `${y} ${names} tax ${owes ? 'due' : 'refund'} (estimate${withAotc ? ' with the AOTC' : ''})` }, owes ? due : { date: `${y + 1}-03` }, { amount: back, applies: 'both',
+  const out = [Object.assign({ id: 'tr', label: `${y} ${names} tax ${owes ? 'due' : 'refund'} (estimate${withAotc ? ' with the AOTC' : ''})` }, owes ? Object.assign({}, due, { claim: { name: [...new Set(parts.map(([n]) => TAX_PAYEES[n] || STATE_PAYEE))].join('|') } }) : { date: `${y + 1}-03` }, { amount: back, applies: 'both',
     note: `From taxes/${y}/estimate.json: ${parts.map(([n, v]) => `${n} ${$(v)}`).join(' + ')}.${withAotc || !(result.federal.aotc > 0) ? '' : ` The AOTC would add ${$(result.federal.aotc)} once eligibility is confirmed.`}${missing.length ? ` ${missing.join(' and ')} isn’t in it: Pepper doesn’t estimate that return.` : ''}` })];
   if (result.newJersey) {
     const nj = result.newJersey, comesBack = nj.balanceDue < 0;

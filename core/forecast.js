@@ -75,7 +75,7 @@ function run(ctx, opt) {
     for (let k = 0; k < after; k++) { const d = B.addDays(first, k); addSpend(d < today ? today : d, left / after, leftBy); }
     for (const r of A0.reserves) if (r.left > 0) reserveItem(r, r.date || P0.end, r.left);
     for (const r of A0.reserves) if (r.owed > 0) item(r.payback.by || P0.end, paybackLabel(r), r.owed, 'incoming', r.id + ':payback');
-    for (const x of A0.incoming) if (!x.received && x.kind !== 'interest') item(x.date || today, x.label, +x.amount, 'incoming', x.id);
+    for (const x of A0.incoming) if (x.kind !== 'interest') item(x.date || today, x.label, B.stillToCome(x), 'incoming', x.id);
     covered.push({ id: P0.id, label: P0.label, from: today, to: P0.end });
   }
   for (const P of periods) {
@@ -94,7 +94,7 @@ function run(ctx, opt) {
       reserveItem(r, r.date || P.end, Math.max(0, (+r.total || 0) - (+r.spentBefore || 0)) + back);
       if (back) item(r.payback.by || P.end, paybackLabel(r), back, 'incoming', r.id + ':payback');
     }
-    for (const x of R.incoming || []) if (!x.received) item(x.date || P.start, x.label, +x.amount || 0, 'incoming', x.id);
+    for (const x of R.incoming || []) item(x.date || P.start, x.label, B.stillToCome(x), 'incoming', x.id);
     covered.push({ id: P.id, label: P.label, from: P.start, to: P.end });
   }
   for (const s of ctx.sales || []) item(s.arrive, s.label, s.value, 'sale', s.id, 'brokerage', s.held);
@@ -152,7 +152,7 @@ function run(ctx, opt) {
   return {
     spend: Object.fromEntries(spend),
     from: today, until, path, asOf: S.asOf, pendingAdj: S.pendingAdj, transit, start, at: snap(at), days, months, items, covered, uncovered,
-    assumptions: { cashApy: +A.cashApy || 0, investReturn: +A.investReturn || 0 }, period: A0 ? { id: P0.id, label: P0.label, end: P0.end } : null,
+    assumptions: { cashApy: +A.cashApy || 0, investReturn: +A.investReturn || 0 }, period: A0 ? { id: P0.id, label: P0.label, end: P0.end, incoming: A0.incoming } : null,
     interest: IA.length ? { accounts: IA.map(a => a.account), balance: r2(iaBal), monthlyRate: iaRate, gap: r2(iaGap) } : null,
   };
 }

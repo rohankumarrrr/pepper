@@ -36,8 +36,7 @@ function balancesOf(ctx) {
   const S = ctx.S, li = S.lastImport || {}, bal = ctx.PS.latestBalances(S), newest = Object.values(bal).map(b => b.date).sort().pop();
   const pend = {};
   for (const p of ((li.coverage || {}).pending || []).filter(x => x.inBalance === false)) pend[p.account] = (pend[p.account] || 0) + (+p.net || 0);
-  const owedB = a => a.bucket === 'card' || a.bucket === 'loan';
-  const valueOf = a => (bal[a.id] ? (owedB(a) ? -Math.abs(+bal[a.id].balance) : +bal[a.id].balance) : null);
+  const valueOf = a => (bal[a.id] ? +bal[a.id].balance : null);
   const cards = Object.fromEntries(window.Overview.cardsView({ accounts: S.accounts.accounts, balances: S.balances, limits: li.limits || {}, pending: (li.coverage || {}).pending || [] }).cards.map(c => [c.id, c]));
   const apy = Object.fromEntries((li.interestAccounts || []).filter(x => x.apy).map(x => [x.account, x.apy]));
   return { bal, newest, pend, valueOf, cards, apy, buckets: S.accounts.buckets || {} };
@@ -45,13 +44,12 @@ function balancesOf(ctx) {
 
 function kindOf(a, B) {
   if (a.bucket === 'cash') return `${cap((a.bank || {}).subtype) || 'Cash'}${B.apy[a.id] ? ` · ${B.apy[a.id]}% interest` : ''}`;
-  if (a.bucket === 'card') { const c = B.cards[a.id]; return `Credit card${c && c.util != null && c.limit ? ` · ${Math.round(c.util * 100)}% of ${kShort(c.limit)} used` : ''}`; }
+  if (a.bucket === 'card') { const c = B.cards[a.id]; return `Credit card${c && c.credit ? ' · in credit' : c && c.util != null && c.limit ? ` · ${Math.round(c.util * 100)}% of ${kShort(c.limit)} used` : ''}`; }
   return KIND[a.bucket] || B.buckets[a.bucket] || a.bucket;
 }
 
 function historyOf(ctx, a) {
-  const owed = a.bucket === 'card' || a.bucket === 'loan';
-  return ctx.S.balances.filter(r => r.account === a.id).sort((x, y) => (x.date < y.date ? -1 : 1)).slice(-60).map(r => (owed ? -Math.abs(+r.balance) : +r.balance));
+  return ctx.S.balances.filter(r => r.account === a.id).sort((x, y) => (x.date < y.date ? -1 : 1)).slice(-60).map(r => +r.balance);
 }
 function spark(vals, hue) {
   const lo = Math.min(...vals), hi = Math.max(...vals), range = Math.max(hi - lo, Math.abs(hi) * 0.06, 1), w = 72, h = 22;
@@ -61,9 +59,10 @@ function spark(vals, hue) {
 function groupCard(ctx, G, N, B) {
   const list = ctx.S.accounts.accounts.filter(a => a.active !== false && G.buckets.includes(a.bucket));
   if (!list.length) return '';
-  const total = G.key === 'cash' ? N.cash : G.key === 'invested' ? N.invested : N.owed;
+  const total = G.key === 'cash' ? N.cash : G.key === 'invested' ? N.invested : N.owed, title = G.key === 'owed' ? N.owedLabel : G.title;
   const withPend = a => (B.valueOf(a) || 0) - (B.pend[a.id] || 0);
-  const shares = list.map(a => (Math.abs(total) >= 0.5 ? Math.max(0, withPend(a) / total) : 0));
+  const parts = list.map(a => Math.max(0, G.key === 'owed' ? -withPend(a) : withPend(a))), whole = parts.reduce((t, v) => t + v, 0);
+  const shares = parts.map(v => (whole >= 0.5 ? v / whole : 0));
   const tint = k => G.tints[k % G.tints.length];
   const bar = `<div class="ac-bar" role="img" aria-label="${esc(list.map((a, k) => `${a.name} ${Math.round(shares[k] * 100)} percent`).join(', '))}">${list.map((a, k) => `<span style="width:${(shares[k] * 100).toFixed(1)}%;background:${tint(k)}"></span>`).join('')}</div>`;
   const rows = list.map((a, k) => {
@@ -79,7 +78,7 @@ function groupCard(ctx, G, N, B) {
     const SB = window.Forecast.startBalances(ctx.PS.forecastCtx(ctx.S));
     foot = `<div class="row"><div class="grow"><div class="name">Cash after cards</div><div class="sub">What’s left if every card were paid today</div></div><div class="ac-val"><div class="amt strong">${U.money(SB.b.cash, 0)}</div></div></div>`;
   }
-  return `<section class="card" aria-label="${G.title}"><div class="ch"><h2>${G.title}</h2><span class="meta">${meta}</span><span class="figm ac-gtot">${U.money(total, 0)}</span></div>${list.length > 1 ? bar : ''}${rows}${foot}</section>`;
+  return `<section class="card" aria-label="${title}"><div class="ch"><h2>${title}</h2><span class="meta">${meta}</span><span class="figm ac-gtot">${U.money(total, 0)}</span></div>${list.length > 1 ? bar : ''}${rows}${foot}</section>`;
 }
 
 function closedFold(ctx, B) {

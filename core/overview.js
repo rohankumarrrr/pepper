@@ -101,19 +101,35 @@ function statementsDue(statements, today) {
     .sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
 }
 
+const NEW_JERSEY = /\bnj|new jersey/i, TAX_REFUND = /\birs\b|\btreas(?:ury)?\b|\btax ref|taxr(?:ef|fd)/i;
+function taxMoney(year, owed, deposits, taxPayments) {
+  const next = +year + 1, enough = (paid, due) => due > 0 && paid >= 0.8 * due;
+  const made = (taxPayments || []).filter(p => String(p.date || '') >= `${next}-01-01`), toNJ = p => NEW_JERSEY.test(p.name || '');
+  return {
+    refundIn: (deposits || []).filter(d => d.date >= `${next}-01-15` && d.amount >= 100 && (d.kind === 'tax' || TAX_REFUND.test(d.name || ''))),
+    njPaid: made.some(p => toNJ(p) && enough(+p.amount, owed.nj)),
+    otherPaid: enough(sum(made.filter(p => !toNJ(p) && p.date > `${next}-01-20`), p => +p.amount || 0), owed.other),
+  };
+}
+function taxMoved(e, deposits, taxPayments) {
+  const nj = e.id === 'tnj', M = taxMoney(String(e.source).slice(6), { [nj ? 'nj' : 'other']: -e.amount }, deposits, taxPayments);
+  return e.amount > 0 ? M.refundIn.length > 0 : nj ? M.njPaid : M.otherPaid
+}
+
 function upcoming(opts) {
   const { today, days, bills, A, daily } = opts;
   const start = opts.from && opts.from > today ? opts.from : today, end = opts.to || addDays(today, (days || 14) - 1), items = [];
   const inWin = d => d >= start && d <= end, now = start === today;
   const noteOf = b => (b.key && opts.labels && opts.labels[b.key]) || b.category;
   for (const b of bills || []) {
-    if (b.when === 'overdue') { if (now) items.push({ date: b.date, kind: 'bill', label: b.name, note: noteOf(b), key: b.key, amount: b.amount, overdue: true }); continue; }
-    for (const d of B.billDates(b, start, end)) if (!(b.paid && d === b.date)) items.push({ date: d, kind: 'bill', label: b.name, note: noteOf(b), key: b.key, amount: b.amount });
+    const late = b.when === 'overdue';
+    if (late && now) items.push({ date: b.date, kind: 'bill', label: b.name, note: noteOf(b), key: b.key, amount: b.amount, overdue: true });
+    for (const d of B.billDates(b, start, end)) if (!((b.paid || late) && d === b.date)) items.push({ date: d, kind: 'bill', label: b.name, note: noteOf(b), key: b.key, amount: b.amount });
   }
   if (A) {
     for (const r of A.reserves) if (r.date && inWin(r.date.length === 7 ? r.date + '-01' : r.date) && r.left > 0.5) items.push({ date: r.date.length === 7 ? r.date + '-01' : r.date, kind: 'reserve', label: r.label,
       note: r.owed > 0.5 ? `your ${fmt(r.reserved)} share, plus the ${fmt(r.owed)} ${r.payback.from || 'they'} pays back` : `left of the ${fmt(r.reserved)} reserved`, amount: r.left });
-    for (const x of A.incoming) if (x.date && !x.received && inWin(x.date)) items.push({ date: x.date, kind: 'in', label: x.label, amount: -x.amount, expense: x.expense });
+    for (const x of A.incoming) if (x.date && !x.received && inWin(x.date)) items.push({ date: x.date, kind: 'in', label: x.label, amount: -B.stillToCome(x), expense: x.expense });
     for (const r of A.reserves) {
       const by = r.owed > 0.5 ? (r.payback.by || A.period.end) : null;
       if (by && (inWin(by) || (by < start && now))) items.push({ date: by, kind: 'in', label: `${r.payback.from || 'Paid back'}: ${r.payback.for || r.label}`, note: 'paid back', amount: -r.owed, overdue: by < start || undefined, expense: r.expense });
@@ -209,12 +225,13 @@ function netWorthView(opts) {
   const pendingOn = f => round2(-sum(pend.filter(x => f(bucketOf[x.account])), x => +x.net || 0));
   const pending = pendingOn(b => b === 'cash' || b === 'card');
   const recorded = latest ? +latest.net_worth : null, now = recorded == null ? null : round2(recorded + pending);
+  const owed = round2(part(b => b === 'card' || b === 'loan') + pendingOn(b => b === 'card'));
   return {
     latest: now, recorded, pending, date: latest ? latest.date : null,
     sincePrevious: latest && prev && prev.netWorth != null ? round2(recorded - prev.netWorth) : null, previousAt: prev ? prev.importedAt : null,
     sinceWeek: latest && weekAgo ? round2(now - +weekAgo.net_worth) : null, weekDate: weekAgo ? weekAgo.date : null,
     cash: round2(part(b => b === 'cash') + pendingOn(b => b === 'cash')), invested: part(b => INVESTED.includes(b)),
-    owed: round2(part(b => b === 'card' || b === 'loan') + pendingOn(b => b === 'card')),
+    owed, owedLabel: owed >= 0.5 ? 'Card credit' : 'Owed',
   };
 }
 
@@ -222,9 +239,9 @@ function cardsView(opts) {
   const bal = latestBalances(opts.balances || []), limits = opts.limits || {};
   const pend = (opts.pending || []).filter(p => p.inBalance === false);
   const cards = (opts.accounts || []).filter(a => a.active !== false && a.bucket === 'card').map(a => {
-    const owed = bal[a.id] ? round2(-(+bal[a.id].balance)) : null, limit = +limits[a.id] || null;
+    const balance = bal[a.id] ? round2(+bal[a.id].balance) : null, owed = balance == null ? null : Math.max(0, -balance), limit = +limits[a.id] || null;
     const pending = round2(sum(pend.filter(p => p.account === a.id), p => +p.net || 0));
-    return { id: a.id, name: a.name, owed, limit, pending, util: owed != null && limit ? round2(owed / limit) : null };
+    return Object.assign({ id: a.id, name: a.name, owed, limit, pending, util: owed != null && limit ? round2(owed / limit) : null }, balance > 0 ? { credit: balance } : {});
   });
   const owed = round2(sum(cards.filter(c => c.owed != null), c => c.owed));
   const limited = cards.filter(c => c.limit && c.owed != null);
@@ -252,6 +269,6 @@ function monthsOfFreedom(I) {
 
 function fmt(v) { return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) % 1 ? 2 : 0, minimumFractionDigits: Math.abs(v) % 1 ? 2 : 0 }); }
 
-const api = { todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, monthsOfFreedom };
+const api = { todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
 if (node) module.exports = api; else root.Overview = api;
 })(typeof window !== 'undefined' ? window : globalThis);

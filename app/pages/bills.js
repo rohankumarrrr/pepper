@@ -119,7 +119,7 @@ function statementsCard(ctx) {
     const sub = st ? `Statement closed ${U.dateLabel(st.closedOn)}${st.partial ? ` · ${U.money(st.paid, 2)} of ${U.money(st.balance, 2)} paid` : ''}`
       : last ? `${U.dateLabel(last.closedOn)} statement paid` : 'No statement yet';
     const badge = st ? (st.overdue ? U.badge('Overdue', 'bad') : U.badge(st.daysLeft === 0 ? 'Due today' : st.daysLeft === 1 ? 'Due tomorrow' : `Due in ${st.daysLeft} days`, 'warn')) : U.badge('Not closed yet');
-    const amt = st ? U.money(st.left, 2) : c.owed != null ? `${U.money(c.owed, 2)}<span class="sub so-far"> so far</span>` : '—';
+    const amt = st ? U.money(st.left, 2) : c.credit ? `${U.money(c.credit, 2)}<span class="sub so-far"> credit</span>` : c.owed != null ? `${U.money(c.owed, 2)}<span class="sub so-far"> so far</span>` : '—';
     return `<div class="sr${i ? '' : ' first'}"><span class="circ ini">${esc(c.name.charAt(0))}</span>
       <span class="sr-n"><span class="name">${esc(c.name)}</span><span class="sub">${esc(sub)}${c.pending && !st ? ` · ${U.signed(c.pending, 2)} pending` : ''}</span></span>
       <span class="cell sr-d">${st ? `Due ${nextLabel(ctx, st.dueOn)}` : 'Next statement'}</span>

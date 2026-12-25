@@ -355,7 +355,7 @@ function flowCtx(S, id) {
     accounts: S.accounts.accounts, balances: S.balances, coverage: li.coverage || {}, statements: li.statements || [], transactions: S.transactions,
     periods, events: S.events, lastImport: S.lastImport, limits: li.limits || {},
     brokerage: { value: r2(value), lots: S.inv ? IV.saleLots(S.inv) : null },
-    filedOn: inputs && inputs.filed ? inputs.filed : null,
+    filedOn: inputs && inputs.filed ? inputs.filed : null, deposits: S.deposits, taxPayments: S.taxPayments,
     assumptions: Object.assign({}, S.assumptions || {}, hysa && hysa.apy ? { cashApy: hysa.apy } : {}),
     taxOnGain: (y, g) => gainTax(S, y, g, sim, BM),
   };

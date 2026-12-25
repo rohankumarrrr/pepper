@@ -9,7 +9,9 @@ const addDays = (s, n) => dstr(dnum(s) + n);
 const minD = (a, b) => (a < b ? a : b), maxD = (a, b) => (a > b ? a : b);
 const round2 = v => Math.round(v * 100) / 100;
 const sum = (xs, f) => xs.reduce((a, x) => a + (f ? f(x) : x), 0);
-const CATCH_UP_DAYS = 7;
+const CATCH_UP_DAYS = 7, CHECK_SLIP_DAYS = 5;
+const stillToCome = x => (x.received ? 0 : Math.max(0, x.receivedSoFar ? round2(x.amount - x.receivedSoFar) : +x.amount || 0));
+const checksToCome = x => (x.received ? [] : (x.checks || []).filter(c => !x.receivedOn || c.date > addDays(x.receivedOn, CHECK_SLIP_DAYS)));
 function catchingUp(off, moves) {
   const ms = moves.slice(0, 12);
   for (let k = 1; k < 1 << ms.length; k++) {
@@ -258,8 +260,8 @@ function analyze(period, ctx) {
       const got = (ctx.deposits || []).filter(dp => !used.has(dp.id) && dp.date >= lo && dp.date <= hi && name.test(dp.name));
       got.forEach(dp => used.add(dp.id));
       const total = round2(sum(got, dp => dp.amount));
-      if (got.length) Object.assign(out, { receivedSoFar: total, receivedOn: got.map(dp => dp.date).sort().pop(), receivedFrom: total >= out.amount * 0.9 ? 'feed' : null, expected: out.amount, into: intoOf(got) });
-      if (total >= out.amount * 0.9) Object.assign(out, { received: true, receivedAmount: total, amount: total });
+      if (got.length) Object.assign(out, { receivedSoFar: total, receivedOn: got.map(dp => dp.date).sort().pop(), receivedFrom: null, expected: out.amount, into: intoOf(got) });
+      if (total >= out.amount || (total >= out.amount * 0.9 && !checksToCome(out).length)) Object.assign(out, { received: true, receivedAmount: total, amount: total }, got.length ? { receivedFrom: 'feed' } : {});
       return out;
     }
     const lo = addDays(x.date || P.start, -10), hi = addDays(x.date || P.end, 45), tol = Math.max(25, Math.abs(out.amount) * 0.05);
@@ -269,7 +271,7 @@ function analyze(period, ctx) {
     if (d) landed(d);
     return out;
   });
-  const incomingLeft = sum(incoming.filter(x => !x.received), x => Math.max(0, x.amount - (x.receivedSoFar || 0)));
+  const incomingLeft = sum(incoming, stillToCome);
   const onTheWayAtStart = sum(incoming, x => x.amount);
   const inTxns = Array.isArray(ctx.transactions) ? ctx.transactions.filter(t => t.date >= P.start && t.date <= P.end && (!thruAll || t.date <= thruAll)) : null;
   const moneyIn = id => -sum((inTxns || rowsAll).filter(x => +x.amount < 0 && lineOf(x, P) === 'reserve:' + id), x => +x.amount);
@@ -416,7 +418,7 @@ function analyze(period, ctx) {
   }
   for (const x of incoming) {
     if (x.receivedFrom === 'feed') flag('info', `${x.label}: ${fmt(x.receivedAmount)} arrived ${label(x.receivedOn)}${Math.abs(x.receivedAmount - x.expected) >= 1 ? ` (you expected ${fmt(x.expected)})` : ''}. Marked received from your bank’s feed.`, 'incoming');
-    else if (!x.received && x.date && today && today > addDays(x.date, 7)) flag('warn', `${x.label} (${fmt(x.amount)}) was expected ${label(x.date)} and hasn’t shown up yet.`, 'incoming');
+    else if (!x.received && x.date && today && today > addDays(x.date, 7)) flag('warn', `${x.receivedSoFar ? `The last ${fmt(stillToCome(x))} of ${x.label}` : `${x.label} (${fmt(x.amount)})`} was expected ${label(x.date)} and hasn’t shown up yet.`, 'incoming');
   }
   let recon = null;
   if (ledger != null) {
@@ -617,6 +619,6 @@ const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct
 function fmt(v) { const a = Math.abs(v), s = (v < 0 ? '−$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: a % 1 ? 2 : 0, maximumFractionDigits: 2 }); return s; }
 function label(d) { const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']; return M[+d.slice(5, 7) - 1] + ' ' + (+d.slice(8, 10)); }
 
-const api = { BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
+const api = { stillToCome, checksToCome, BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Budget = api;
 })(typeof window !== 'undefined' ? window : globalThis);
