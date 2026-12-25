@@ -1,6 +1,7 @@
 'use strict';
 const API = require('./handlers.js');
 const { spec } = require('./keys.js');
+const { stampOtherThan } = require('./clock.js');
 const X = require('../core/expenses.js');
 const EV = require('../core/events.js');
 const DE = require('../core/decision.js');
@@ -8,6 +9,7 @@ const SIM = require('../core/simulation.js');
 const CF = require('../core/cashflow.js');
 const RW = require('../core/rewards.js');
 const BU = require('../core/budget.js');
+const ST = require('../core/state.js');
 
 const bad = m => Object.assign(new Error(m), { tool: true });
 const clone = o => (o == null ? o : JSON.parse(JSON.stringify(o)));
@@ -149,7 +151,7 @@ async function edit(store, key, fn) {
   const s = spec(key);
   for (let i = 0; i < 3; i++) {
     const cur = await store.getDoc(key);
-    const doc = fn(cur ? (s.kind === 'text' ? cur.text : JSON.parse(cur.text)) : null);
+    const doc = await fn(cur ? (s.kind === 'text' ? cur.text : JSON.parse(cur.text)) : null);
     let body = doc;
     if (s.kind !== 'text') { if (s.guard) doc.savedAt = new Date().toISOString(); body = JSON.stringify(doc); }
     const r = await API.data(store, { method: 'PUT', key, body, ifMatch: s.guard && cur ? cur.savedAt : null });
@@ -515,7 +517,7 @@ const OPS = [
   },
   {
     name: 'edit_simulation', title: 'Change a simulation\'s inputs',
-    description: 'Changes inputs of a simulation, as its Model inputs do: changes maps dot paths in its plan to new values (number, text, true/false, null, or a list of numbers such as equity.refreshVestPcts), e.g. {"options.acme.pay.levels.0.base": 120000, "global.investReturn": 6}. A oneTime perk can take fields it doesn\'t have yet, as options.<key>.perks.<n>.: date (the day it\'s paid; without one it comes with the first paycheck, untaxed), withheldPct (the percent withheld for tax when it\'s taxed as wages; amount is always what lands), clawback.months, clawback.prorated and note (what\'s assumed about the date). Set saveAsDefaults: true to save the merged plan (existing overrides plus changes) as the simulation\'s defaults and clear saved overrides. On a simulation you\'re deciding it\'s applied now (undo reverses it). On your plan\'s own simulation it waits for the owner to apply it on Pepper\'s Overview. Locked inputs (a signed offer\'s terms) and archived simulations can\'t change.',
+    description: 'Changes inputs of a simulation, as its Model inputs do: changes maps dot paths in its plan to new values (number, text, true/false, null, or a list of numbers such as equity.refreshVestPcts), e.g. {"options.acme.pay.levels.0.base": 120000, "global.investReturn": 6}. A oneTime perk can take fields it doesn\'t have yet, as options.<key>.perks.<n>.: date (the day it\'s paid; without one it comes with the first paycheck, untaxed), withheldPct (the percent withheld for tax when it\'s taxed as wages; amount is always what lands), clawback.months, clawback.prorated and note (what\'s assumed about the date). Set saveAsDefaults: true to save the merged plan (existing overrides plus changes) as the simulation\'s defaults and clear saved overrides; a return, inflation or other shared assumption it sets for itself stays saved as an override, since one equal to its default follows Settings. On a simulation you\'re deciding it\'s applied now (undo reverses it). On your plan\'s own simulation it waits for the owner to apply it on Pepper\'s Overview. Locked inputs (a signed offer\'s terms) and archived simulations can\'t change.',
     inputSchema: { type: 'object', properties: {
       id: { type: 'string' },
       changes: { type: 'object', description: 'path → number, text, true/false, null, or list of numbers (optional when saveAsDefaults is true)' },
@@ -533,8 +535,6 @@ const OPS = [
       const build = (curDef, scenario) => {
         const flow = curDef.type === 'cashflow';
         const doc = scenario && scenario.plan ? clone(scenario) : { plan: {} };
-        const hasOverrides = Object.keys(doc.plan || {}).length > 0;
-        if (saveDefaults && !ch.length && !hasOverrides) throw bad('Nothing to change: give at least one input change, or have saved overrides to save as defaults.');
         const merged = mergeDeep(clone(curDef.plan), doc.plan), detail = [];
         for (const [p, v] of ch) {
           if (!/^[A-Za-z0-9_]+(\.[A-Za-z0-9_]+){0,8}$/.test(p)) throw bad(`${p} isn't a path like options.acme.pay.levels.0.base.`);
@@ -564,6 +564,8 @@ const OPS = [
           detail.push(`${p}: ${show(old)} → ${show(v)}`);
         }
         if (saveDefaults) cleanNullOptionals(merged);
+        const terms = flow || !saveDefaults ? merged : SIM.asTerms(curDef.plan, merged).plan;
+        if (saveDefaults && !ch.length && JSON.stringify(terms) === JSON.stringify(curDef.plan)) throw bad('Nothing to change: give at least one input change, or have saved overrides to save as defaults.');
         for (const [lp, why] of Object.entries(curDef.locked || {})) {
           if (JSON.stringify(getIn(curDef.plan, lp)) !== JSON.stringify(getIn(merged, lp))) throw bad(`${lp} is locked: ${why}.`);
         }
@@ -572,7 +574,7 @@ const OPS = [
         if (saveDefaults) {
           const simErrs = flow ? CF.check(Object.assign(clone(curDef), { plan: merged })) : SIM.check(Object.assign(clone(curDef), { plan: merged }));
           if (simErrs.length) throw bad(`That breaks the simulation: ${simErrs.slice(0, 6).join(' ')}`);
-          detail.push('Saves these settings and current overrides as the simulation\'s defaults, and clears saved overrides.');
+          detail.push('Saves these settings and current overrides as the simulation\'s defaults, and clears saved overrides. Shared assumptions it sets for itself stay its own.');
         }
         return { doc, merged, detail };
       };
@@ -583,16 +585,16 @@ const OPS = [
       const apply = saveDefaults
         ? async () => {
           for (let i = 0; i < 3; i++) {
-            const { def: curDef } = await openSim(store, id), { merged } = build(curDef, await read(store, `plan/${id}`));
+            const { def: curDef } = await openSim(store, id), saved = await read(store, `plan/${id}`), { merged } = build(curDef, saved);
             const nextDef = Object.assign(clone(curDef), { plan: merged });
-            const r = await API.simulations(store, { method: 'PUT', id, body: JSON.stringify({ doc: nextDef, savedAt: curDef.savedAt }), today: ctx && ctx.today });
+            const r = await API.simulations(store, { method: 'PUT', id, body: JSON.stringify({ doc: nextDef, savedAt: curDef.savedAt, planSavedAt: (saved || {}).savedAt || null }), today: ctx && ctx.today });
             if (r.status === 409) continue;
             if (r.status !== 200) throw bad(`Pepper wouldn't save ${id}: ${r.text || JSON.stringify(r.json)}`);
             return r.changed;
           }
           throw bad(`${id} kept changing while Pepper saved it; try again.`);
         }
-        : () => edit(store, `plan/${id}`, cur => build(def, cur).doc);
+        : () => edit(store, `plan/${id}`, async cur => build((await openSim(store, id)).def, cur).doc);
       return { title, detail: probe.detail, apply };
     },
   },
@@ -611,10 +613,11 @@ const OPS = [
       return { title: `Correct the wording of ${entry.title} in ${detail.length === 1 ? '1 place' : `${detail.length} places`}`, detail,
         async apply() {
           for (let i = 0; i < 3; i++) {
-            const { def: doc } = await openSim(store, id), ifMatch = doc.savedAt;
+            await openSim(store, id);
+            const { text: was } = await store.getDoc(key), doc = JSON.parse(was);
             reword(doc, a);
-            doc.savedAt = new Date().toISOString();
-            if ((await store.putDoc(key, JSON.stringify(doc, null, 2) + '\n', { guard: true, ifMatch })).conflict === undefined) return [key];
+            doc.savedAt = stampOtherThan(doc.savedAt);
+            if (!(await store.saveDocsTogether([{ key, text: JSON.stringify(doc, null, 2) + '\n', was }])).conflict) return [key];
           }
           throw bad(`${id} kept changing while Pepper saved it; try again.`);
         } };
@@ -818,7 +821,7 @@ const OPS = [
         const PATH = { '1099-INT': ['otherIncome', 'taxableInterest'], '1099-DIV': ['otherIncome', 'qualifiedDividends'], '1099-R': ['otherIncome', 'rothConversion'], '1099-NEC': ['otherIncome', 'selfEmployment'], '1098-E': ['adjustments', 'studentLoanInterest'] };
         const set = (sec, k, v, min = 0) => {
           const o = ((doc[sec] = doc[sec] || {})[k] = doc[sec][k] && typeof doc[sec][k] === 'object' ? doc[sec][k] : { amount: +doc[sec][k] || 0 }), n = num(v, `${k}`, min, 10000000, true);
-          if (o.amount !== n) detail.push(`${sec}.${k}: ${show(o.amount)} → ${n}`);
+          if (o.amount !== n) detail.push(`${sec}.${k}: ${ST.FOLLOWED.has(o.status) ? 'the figure from your accounts' : show(o.amount)} → ${n}`);
           else if (o.status !== STATUS && o.status !== 'confirmed') detail.push(`${sec}.${k}: ${show(n)}, from the form now`);
           Object.assign(o, { amount: n, status: STATUS, source }, note ? { note } : {});
           delete o.planned;

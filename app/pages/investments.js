@@ -226,11 +226,12 @@ function divSheet(ctx, M) {
     tip: k => `<div class="t">${U.monthName(list[k].ym + '-01')} ${year}</div>${list[k].items.map(d => window.Kit.tipRow(d.kind === 'cash' ? 'var(--c-events)' : 'var(--c-gym)', `${U.dateLabel(d.date)} · ${d.ticker || 'cash'}`, U.money(d.amount, 2))).join('') || (list[k].ym > cur ? 'Still to come' : 'None')}` });
   const b = body.querySelector('[data-iv-usediv]');
   if (b) b.addEventListener('click', async () => {
-    const I = S.tax[ty].inputs;
-    I.otherIncome.qualifiedDividends.status = 'feed';
+    const div = S.tax[ty].inputs.otherIncome.qualifiedDividends;
+    div.status = 'feed';
     ctx.PS.applyBankDividends(S, ty);
-    ctx.setStatus('saving');
-    try { await ctx.put(`taxes/${ty}/inputs`, I); await ctx.put(`taxes/${ty}/estimate`, ctx.taxResult(ty)); ctx.setStatus('saved'); if (ctx.syncTaxEvents) ctx.syncTaxEvents(); } catch (e) { ctx.setStatus('error'); }
+    const { status, amount } = div;
+    ctx.editTax(ty, I => Object.assign(I.otherIncome.qualifiedDividends, { status, amount }));
+    await ctx.saveTax();
     divSheet(ctx, M);
   });
 }
@@ -257,7 +258,13 @@ function importSheet(ctx, M) {
       const save = ev.currentTarget;
       save.disabled = true; ctx.setStatus('saving');
       try {
-        await ctx.put('profile/fidelity', { savedAt: new Date().toISOString(), plan: R.plan }, S.fidelityDoc.savedAt ? { 'If-Match': S.fidelityDoc.savedAt } : {});
+        for (let onto = S.fidelityDoc, tries = 3; ; tries--) {
+          const doc = { savedAt: new Date().toISOString(), plan: window.Fidelity.merge(onto.plan, files, S.accounts.accounts, new Date().toISOString()).plan };
+          try { await ctx.put('profile/fidelity', doc, onto.savedAt ? { 'if-match': onto.savedAt } : {}); break; } catch (e) {
+            if (e.code !== 'conflict' || tries === 1) throw e;
+            onto = await ctx.get('profile/fidelity');
+          }
+        }
         ctx.setStatus('saved'); ctx.panel.hide(); await ctx.reload(); if (ctx.syncTaxEvents) ctx.syncTaxEvents();
       } catch (e) { ctx.setStatus('error'); save.disabled = false; out.insertAdjacentHTML('beforeend', `<p class="sub wrap bad">${e.code === 'conflict' ? 'Pepper has newer Fidelity data; reload and add the files again.' : 'Couldn’t save; try again.'}</p>`); }
     });

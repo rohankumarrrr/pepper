@@ -96,32 +96,83 @@ function sliderCatalog(options) {
   return out;
 }
 
-function buildDecision(form, ctx, previous) {
-  const T = (ctx.template && ctx.template.plan && ctx.template.plan.global) || {};
-  const prevG = (previous && previous.plan && previous.plan.global) || {};
-  const options = {};
+const usesSharedRent = options => Object.values(options).some(O => O.moveOn != null && !O.housing && O.city !== 'other');
+function forOptionsLeft(item, options) {
+  if (item.applies == null || item.applies === 'all' || item.applies === 'both') return [item];
+  const left = [].concat(item.applies).filter(k => options[k]);
+  return left.length ? [Object.assign({}, item, { applies: Array.isArray(item.applies) ? left : left[0] })] : [];
+}
+const same = (a, b) => JSON.stringify(a) === JSON.stringify(b);
+const standardSubtitle = options => Object.values(options).map(O => O.name).join(' vs. ');
+const standardSliders = options => new Map(sliderCatalog(options).map(({ on, ...s }) => [s.path, s]));
+function ownOverStandard(stored, before, after) {
+  const out = {};
+  for (const k of new Set(Object.keys(stored).concat(Object.keys(after)))) {
+    const v = same(stored[k], before[k]) ? after[k] : stored[k];
+    if (v !== undefined) out[k] = v;
+  }
+  return out;
+}
+function slidersAfter(stored, before, after, chosen, options) {
+  const kept = stored.filter(l => !(/^options\./.test(l.path) && !options[l.path.split('.')[1]])).flatMap(l => {
+    const was = before.get(l.path), now = after.get(l.path);
+    if (!was && !now) return [l];
+    if (!now || !chosen.has(l.path)) return [];
+    return [was ? ownOverStandard(l, was, now) : l];
+  });
+  return kept.concat([...after.values()].filter(s => chosen.has(s.path) && !kept.some(l => l.path === s.path)));
+}
+function putChanged(o, k, now, whenMissing) { if (!same(now, k in o ? o[k] : whenMissing)) o[k] = now; }
+function keepCostsYears(options, kept, global, shown) {
+  const was = D.normalize(shown);
+  for (const k of kept) {
+    const year = D.costsYear(was, k);
+    if (D.costsYear({ global, options: was.options }, k) !== year) options[k].costsYear = year;
+  }
+}
+function buildDecision(form, ctx, shown) {
+  const T = (ctx.template && ctx.template.plan && ctx.template.plan.global) || {}, was = shown ? clone(shown.plan) : null, before = was ? was.options : {};
+  const opened = shown ? toForm(shown, ctx.entry) : {}, changed = k => !shown || !same(form[k], opened[k]);
+  const options = {}, kept = form.options.filter(e => !e.fresh && before[e.key]).map(e => e.key);
   for (const { key, option } of form.options) {
     const o = clone(option);
-    normalizeEquity(o.equity);
+    if (!kept.includes(key) || !same(o.equity, before[key].equity)) normalizeEquity(o.equity);
     options[key] = o;
   }
   const own = Object.assign({}, ctx.baseGlobal || {});
   for (const k of ['asOf', 'cash', 'roth', 'brokerage', 'k401', 'q4Monthly', 'q4Events', 'horizon', 'birthYear', 'startFrom']) delete own[k];
-  const global = Object.assign({}, clone(T), clone(own), clone(prevG), {
-    asOf: ctx.today, horizon: +form.horizon, birthYear: +ctx.birthYear,
+  const fresh = () => Object.assign({}, clone(T), clone(own), {
+    q4Monthly: D.sumCats(((form.options[0] || {}).option || {}).expenses ? form.options[0].option.expenses.preStart || form.options[0].option.expenses.home || {} : {}), startFrom: 'plan',
+  });
+  const global = Object.assign(was ? was.global : fresh(), {
+    asOf: ctx.today, birthYear: +ctx.birthYear,
     cash: +(ctx.start || {}).cash || 0, roth: +(ctx.start || {}).roth || 0, brokerage: +(ctx.start || {}).brokerage || 0, k401: +(ctx.start || {}).k401 || 0,
-    q4Monthly: prevG.q4Monthly != null ? prevG.q4Monthly : D.sumCats(((form.options[0] || {}).option || {}).expenses ? form.options[0].option.expenses.preStart || form.options[0].option.expenses.home || {} : {}),
-    q4Events: [], startFrom: prevG.startFrom || 'plan',
+    q4Events: [],
   });
-  const catalog = sliderCatalog(options), known = new Set(catalog.map(s => s.path)), gone = l => /^options\./.test(l.path) && !options[l.path.split('.')[1]];
-  const handMade = ((previous && previous.levers) || []).filter(l => !known.has(l.path) && !gone(l)), chosen = new Set(form.sliders || catalog.filter(s => s.on).map(s => s.path));
-  return Object.assign({}, previous ? clone(previous) : {}, {
-    title: form.title, kind: form.kind || (previous && previous.kind) || 'Job offer',
-    crumb: form.options.map(o => o.option.name).join(' vs. '), summary: form.summary || '',
-    plan: { version: 2, global, options, events: [], scorecard: { factors: (form.factors || []).filter(f => f.name) } },
-    levers: handMade.concat(catalog.filter(s => chosen.has(s.path)).map(({ on, ...s }) => s)),
-    locked: (previous && previous.locked) || {}, sources: (previous && previous.sources) || [],
-  });
+  if (changed('horizon') || global.horizon == null) global.horizon = +form.horizon;
+  if (was) keepCostsYears(options, kept, global, shown.plan);
+  if (was && !global.housing && usesSharedRent(options) && !usesSharedRent(was.options)) global.housing = clone(own.housing || T.housing || null);
+  const events = ((was && was.events) || []).flatMap(e => forOptionsLeft(e, options));
+  const chosen = new Set(form.sliders || sliderCatalog(options).filter(s => s.on).map(s => s.path)), scorecard = Object.assign({}, was && was.scorecard);
+  putChanged(scorecard, 'factors', (form.factors || []).filter(f => f.name || !f.fresh).map(({ fresh, ...f }) => f), []);
+  const plan = Object.assign(was || { version: 2, events, scorecard }, { global, options });
+  putChanged(plan, 'events', events, []);
+  putChanged(plan, 'scorecard', scorecard, {});
+  const doc = Object.assign(shown ? clone(shown) : { levers: [], locked: {}, sources: [] }, { title: form.title, plan });
+  if (changed('kind')) doc.kind = form.kind || doc.kind || 'Job offer';
+  if (changed('summary')) doc.summary = form.summary || '';
+  putChanged(doc, 'levers', slidersAfter(doc.levers || [], standardSliders(before), standardSliders(options), chosen, options), []);
+  if (!shown || same(shown.crumb, standardSubtitle(before))) doc.crumb = standardSubtitle(options);
+  return doc;
+}
+function asTerms(terms, shown) {
+  const was = D.normalize(terms).global, plan = clone(shown), own = {};
+  for (const k of Object.keys(D.ASSUMPTION_KEYS)) {
+    if (!plan.global || plan.global[k] == null || +plan.global[k] === +was[k]) continue;
+    own[k] = plan.global[k];
+    if ((terms.global || {})[k] == null) delete plan.global[k]; else plan.global[k] = was[k];
+  }
+  return { plan, saved: Object.keys(own).length ? { global: own } : {} };
 }
 function toForm(doc, entry) {
   const P = doc.plan || {};
@@ -139,6 +190,6 @@ function check(doc) {
   return errs;
 }
 
-const api = { slug, decisionId, optionKey, recentAverages, zeroCosts, VEST, vestKey, refreshVestKey, setVest, setRefreshVest, normalizeEquity, blankOption, fromPreset, sliderCatalog, buildDecision, toForm, check };
+const api = { slug, decisionId, optionKey, recentAverages, zeroCosts, VEST, vestKey, refreshVestKey, setVest, setRefreshVest, normalizeEquity, blankOption, fromPreset, sliderCatalog, buildDecision, asTerms, toForm, check };
 if (node) module.exports = api; else root.Simulation = api;
 })(typeof window !== 'undefined' ? window : globalThis);

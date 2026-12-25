@@ -7,4 +7,10 @@ function stamp() {
   return (last = t);
 }
 
-module.exports = { stamp };
+function stampOtherThan(...read) {
+  let t = stamp();
+  while (read.includes(t)) t = stamp();
+  return t;
+}
+
+module.exports = { stamp, stampOtherThan };

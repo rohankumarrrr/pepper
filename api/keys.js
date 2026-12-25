@@ -43,7 +43,7 @@ function spec(key) {
   if ((m = key.match(/^plan\/([a-z0-9-]+)$/)) && ID.test(m[1])) return { key, kind: 'doc', write: true, guard: true, decision: m[1] };
   if ((m = key.match(/^notes\/([a-z0-9-]+)$/)) && ID.test(m[1])) return { key, kind: 'text', write: true, decision: m[1] };
   if ((m = key.match(/^decision\/([a-z0-9-]+)$/)) && ID.test(m[1])) return { key, kind: 'doc', decision: m[1] };
-  if ((m = key.match(/^taxes\/(\d{4})\/(inputs|estimate)$/))) return { key, kind: 'doc', write: true, year: m[1] };
+  if ((m = key.match(/^taxes\/(\d{4})\/(inputs|estimate)$/))) return Object.assign({ key, kind: 'doc', write: true, year: m[1] }, m[2] === 'inputs' ? { guard: true, flat: true } : {});
   if ((m = key.match(/^expenses\/([a-z0-9-]+)$/)) && ID.test(m[1])) return { key, kind: 'doc', write: true, guard: true, expense: m[1] };
   return null;
 }

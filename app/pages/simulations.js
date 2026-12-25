@@ -278,7 +278,7 @@ function editor(host, ctx, id) {
   if (!window.SimEditor) { host.innerHTML = U.empty('The editor didn’t load', 'Reload the page.'); return; }
   const base = PS.baseDecision(S), BM = base && S.models[base.id];
   window.SimEditor.render(host, {
-    id, decisions: S.decisions, models: S.models, planDocs: S.planDocs, actuals: S.actuals, birthYear: (S.me || {}).birthYear, today: ctx.today, setSub: ctx.setSub, actions: ctx.actions,
+    id, decisions: S.decisions, models: S.models, actuals: S.actuals, birthYear: (S.me || {}).birthYear, today: ctx.today, setSub: ctx.setSub, actions: ctx.actions,
     startBalances: () => (FC ? FC.startBalances(PS.forecastCtx(S)).b : null), baseGlobal: BM && BM.shared ? BM.shared.global : null,
     opened: async nid => { try { await ctx.reload(); } catch (e) {  } ctx.go(`#sim/${nid}`); },
   });

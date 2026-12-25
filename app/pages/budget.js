@@ -449,7 +449,7 @@ const PANELS = {
       ${A.goalless ? '<p class="sub">No goal: the lines are the plan.</p>' : ''}
       <div><p class="lbl">Opening cash</p><p class="note">${opening}</p></div>
       <button type="button" class="btn out sm" data-p="reopen">${A.opening.projected ? 'Start with today’s balances' : 'Retake from latest balances'}</button>
-      ${many ? `<div class="b-del"><button type="button" class="btn dng sm" data-p="ask-del">Delete this period</button><span class="b-confirm" hidden><span class="sub">Delete ${esc(p.label)}?</span><button type="button" class="btn dng sm" data-p="del">Delete</button><button type="button" class="btn sm txt" data-p="keep">Keep</button></span></div>` : ''}` };
+      ${many && !p.virtual ? `<div class="b-del"><button type="button" class="btn dng sm" data-p="ask-del">Delete this period</button><span class="b-confirm" hidden><span class="sub">Delete ${esc(p.label)}?</span><button type="button" class="btn dng sm" data-p="del">Delete</button><button type="button" class="btn sm txt" data-p="keep">Keep</button></span></div>` : ''}` };
   },
   replan(M) {
     const { A } = M, R = BP.replanView(A), b = R.next.basis;

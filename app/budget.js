@@ -1,10 +1,11 @@
 (function () {
 'use strict';
 const B = window.Budget;
-const { usd } = window.Kit;
+const { usd, saver } = window.Kit;
+const savePeriods = saver(700), saveEventList = saver(700);
 
 const UI = { periodId: null, replanOpen: false, addOpen: false, sel: undefined, mode: 'cum' };
-let CTX = null, saveT = null;
+let CTX = null;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
 const dLabel = d => `${MONTHS[+d.slice(5, 7) - 1]} ${+d.slice(8, 10)}`;
@@ -32,15 +33,14 @@ function analyzeOf(ctx, p) {
   });
 }
 const sharedEvents = () => (CTX.eventsDoc && CTX.eventsDoc.plan && CTX.eventsDoc.plan.events) || null;
-let evSaveT = null;
 function saveEvents() {
-  CTX.setStatus('saving');
-  clearTimeout(evSaveT);
-  evSaveT = setTimeout(async () => {
-    const base = CTX.eventsDoc.savedAt, doc = { savedAt: new Date().toISOString(), plan: CTX.eventsDoc.plan };
-    try { await CTX.put('plans/events', doc, base ? { 'if-match': base } : {}); CTX.eventsDoc.savedAt = doc.savedAt; CTX.setStatus('saved'); if (CTX.onEventsChanged) CTX.onEventsChanged(); }
-    catch (e) { CTX.setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
-  }, 700);
+  const { eventsDoc: held, put, setStatus, changed, onEventsChanged } = CTX;
+  changed('plans/events');
+  saveEventList(async () => {
+    const base = held.savedAt, doc = { savedAt: new Date().toISOString(), plan: held.plan };
+    try { await put('plans/events', doc, base ? { 'if-match': base } : {}); held.savedAt = doc.savedAt; setStatus('saved'); onEventsChanged(); }
+    catch (e) { setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
+  });
 }
 function paceOf(l) {
   const tol = Math.max(5, 0.03 * Math.abs(l.budget));
@@ -50,18 +50,18 @@ function paceOf(l) {
 }
 
 function save() {
-  CTX.setStatus('saving');
-  clearTimeout(saveT);
-  saveT = setTimeout(async () => {
-    const base = CTX.doc.savedAt;
-    const doc = { savedAt: new Date().toISOString(), plan: Object.assign({}, CTX.doc.plan, { periods: periods().filter(x => !x.virtual) }) };
+  const { doc: held, put, setStatus, changed, onEventsChanged } = CTX;
+  changed('budgets/periods');
+  savePeriods(async () => {
+    const base = held.savedAt;
+    const doc = { savedAt: new Date().toISOString(), plan: Object.assign({}, held.plan, { periods: held.plan.periods.filter(x => !x.virtual) }) };
     try {
-      await CTX.put('budgets/periods', doc, base ? { 'if-match': base } : {});
-      CTX.doc.savedAt = doc.savedAt;
-      CTX.setStatus('saved');
-      if (CTX.onEventsChanged) CTX.onEventsChanged();
-    } catch (e) { CTX.setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
-  }, 700);
+      await put('budgets/periods', doc, base ? { 'if-match': base } : {});
+      held.savedAt = doc.savedAt;
+      setStatus('saved');
+      onEventsChanged();
+    } catch (e) { setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
+  });
 }
 
 function summary(ctx) {
@@ -244,11 +244,11 @@ const Edits = {
     delete p.virtual;
     return ['period'];
   },
-  field(p, f, v) { p[f] = v; if (f === 'start' && p.plans.length && p.plans[0].at < p.start) p.plans[0].at = p.start; return ['period']; },
+  field(p, f, v) { p[f] = v; delete p.virtual; if (f === 'start' && p.plans.length && p.plans[0].at < p.start) p.plans[0].at = p.start; return ['period']; },
   row(p, row, f, v, sign) {
     const list = sharedEvents(), e = list && list.find(x => x.id === row.id);
     if (row.event && e) {
-      if (f === 'spentBefore' || f === 'received') { const n = p.eventNotes = p.eventNotes || {}; (n[row.id] = n[row.id] || {})[f] = v; return ['period']; }
+      if (f === 'spentBefore' || f === 'received') { const n = p.eventNotes = p.eventNotes || {}; (n[row.id] = n[row.id] || {})[f] = v; delete p.virtual; return ['period']; }
       if (f === 'happens') { const to = e.happens && e.happens.to; if (!v) delete e.happens; else e.happens = to && to > v ? { from: v, to } : v; return ['events']; }
       if (f === 'total' || f === 'amount') { e.amount = sign * Math.abs(v); e.kind = sign < 0 ? 'out' : 'in'; } else e[f] = v;
       return ['events'];

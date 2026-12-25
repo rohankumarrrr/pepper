@@ -7,7 +7,7 @@ const ID = window.Kit.site.shown();
 let DOC = null, DEFAULTS = null, plan = null, R = null, ST = {}, KEYS = [], LEVERS = [];
 let ledgerKey = null, costsKey = null;
 let base = null, canSave = false, dirty = false, saving = false, savePending = false, saveTimer = null;
-let shared = null;
+let shared = null, changes = 0;
 
 const getIn = (obj, path) => path.split('.').reduce((o, k) => (o == null ? undefined : o[k]), obj);
 function setIn(obj, path, v) { const ks = path.split('.'); let o = obj; for (let i = 0; i < ks.length - 1; i++) { if (o[ks[i]] == null) o[ks[i]] = {}; o = o[ks[i]]; } o[ks[ks.length - 1]] = v; }
@@ -596,7 +596,7 @@ function renderScoreInputs() {
       ${F.map((f, j) => `<tr><td><textarea class="cell-text" rows="1" data-path="scorecard.factors.${j}.name" aria-label="Factor">${esc(f.name)}</textarea></td><td class="r"><input type="number" data-path="scorecard.factors.${j}.weight" data-kind="num" value="${f.weight}" min="0" max="5" step="1" aria-label="Weight"></td>${KEYS.map(k => `<td class="r"><input type="number" data-path="scorecard.factors.${j}.scores.${k}" data-kind="num" value="${(f.scores || {})[k] == null ? '' : f.scores[k]}" min="1" max="5" step="1" aria-label="${esc(nm(k))} score"></td>`).join('')}<td class="r"><button type="button" class="icon-btn" data-act="del-factor" data-idx="${j}" aria-label="Remove ${esc(f.name)}">×</button></td></tr>`).join('')}
     </tbody></table></div>
     <div class="row-actions"><button type="button" class="btn sm add" data-act="add-factor">Add factor</button></div></div><div id="journal-host"></div>`;
-  journal($('#journal-host'), ID, { setStatus });
+  journal($('#journal-host'), ID, { setStatus: s => (s === 'saved' ? settled() : setStatus(s)) });
   growText($('#panel-score'));
 }
 function renderScore() {
@@ -698,6 +698,8 @@ document.addEventListener('click', e => {
 });
 function handleAction(act, el) {
   const idx = +el.dataset.idx, k = el.dataset.key;
+  if (act === 'retry') { el.disabled = true; start(); return; }
+  if (!plan) return;
   if (act === 'add-event') { plan.events.push({ id: 'e' + Date.now().toString(36), label: 'New item', date: (D.parseD(plan.global.asOf).y + 1) + '-06', amount: -500, applies: 'all' }); eventsChanged(); }
   else if (act === 'del-event') { plan.events.splice(idx, 1); eventsChanged(); }
   else if (act === 'add-outcome') plan.options[k].equity.outcomes.push({ name: 'New outcome', valuation: 1e9, prob: 0 });
@@ -732,21 +734,32 @@ let resizeT = null, lastW = $('#main').clientWidth;
 document.addEventListener('click', e => { if (e.target.closest('[data-toggle-det]')) requestAnimationFrame(() => ['#drivers', '#offers', '#nw-table'].forEach(id => scrollCue($(id)))); });
 new ResizeObserver(() => { clearTimeout(resizeT); resizeT = setTimeout(() => { const w = $('#main').clientWidth; if (w !== lastW && R && !R.problems.length) { lastW = w; renderOverview(); } }, 150); }).observe($('#main'));
 
-function setStatus(s) {
+function setStatus(s, text) {
   const el = $('#save-status');
   el.dataset.s = s;
-  el.textContent = { loading: 'Loading…', saving: 'Saving…', saved: 'All changes saved', conflict: 'Changed elsewhere (another tab or the tax estimate). Reload to keep editing.', error: 'Couldn’t save. Will retry on your next change.', readonly: 'View only. Changes aren’t saved.' }[s] || s;
+  el.textContent = text || { loading: 'Loading…', saving: 'Saving…', saved: 'All changes saved', conflict: 'Changed elsewhere (another tab or the tax estimate). Reload to keep editing.', error: 'Couldn’t save. Will retry on your next change.', readonly: 'View only. Changes aren’t saved.' }[s] || s;
+}
+const unwritten = () => dirty || saving || !!evState;
+function settled() {
+  if (evState === 'conflict') { setStatus('conflict'); return; }
+  if (dirty || saving || evState === 'saving') return;
+  if (reading) { setStatus('loading'); return; }
+  if (evState) setStatus(evState); else if (behind) setStatus('error', 'Couldn’t load the latest'); else setStatus('saved');
+  if (liveDue) liveReload();
 }
 function scheduleSave() {
   if (!dirty || !canSave) return;
+  changes++;
+  if (evState === 'error') eventsChanged();
   setStatus('saving');
   clearTimeout(saveTimer);
   saveTimer = setTimeout(flushSave, 1200);
 }
 async function flushSave() {
   if (!canSave) return;
-  if (saving) { savePending = true; return; }
+  if (saving || evState === 'saving') { savePending = true; return; }
   saving = true;
+  const sent = changes;
   try {
     const doc = { plan: planToSave(), savedAt: new Date().toISOString() };
     const headers = { 'content-type': 'application/json' };
@@ -755,20 +768,31 @@ async function flushSave() {
     const w = await fetch('/api/data/plan/' + ID, { method: 'PUT', headers, body: JSON.stringify(doc) });
     if (w.status === 409) { canSave = false; setStatus('conflict'); return; }
     if (!w.ok) throw new Error('Save failed: ' + w.status);
-    base = doc.savedAt; dirty = false;
-    setStatus('saved');
+    base = doc.savedAt; dirty = changes !== sent;
   } catch (e) { setStatus('error'); }
-  finally { saving = false; if (savePending) { savePending = false; flushSave(); } }
+  finally { saving = false; if (savePending) { savePending = false; flushSave(); } else settled(); }
 }
+
+$('#page-actions').onclick = async e => {
+  const link = e.target.closest('a');
+  if (!link || !canSave || !unwritten() || e.metaKey || e.ctrlKey) return;
+  e.preventDefault();
+  if (evState === 'error') eventsChanged();
+  clearTimeout(saveTimer);
+  await flushSave();
+  while (saving || evState === 'saving') await new Promise(r => setTimeout(r, 50));
+  if (!unwritten()) link.click();
+};
 
 async function loadShared() {
   if (!canSave || !window.PepperState) return null;
   try {
-    const H = await fetch('/api/hub', { cache: 'no-store' }).then(r => (r.ok ? r.json() : null));
-    if (!H) return null;
+    const r = await fetch('/api/hub', { cache: 'no-store' });
+    if (!r.ok) throw new Error(`hub: ${r.status}`);
+    const H = await r.json(), found = sharedFrom(H);
     showArchived(H.docs.decisions || []);
-    return sharedFrom(H);
-  } catch (e) { return null; }
+    return found;
+  } catch (e) { throw Object.assign(new Error(e.message), { unread: 'shared' }); }
 }
 function sharedFrom(hub) {
   const eventsDoc = hub.docs['plans/events'], S = window.PepperState.build(window.PepperState.fromHub(hub), { today: localToday() }).S;
@@ -790,35 +814,58 @@ function adoptShared() {
   plan.global = D.applyAssumptions(plan.global, DEFAULTS.global, shared.assumptions);
 }
 const localToday = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
-let evTimer = null, ownEvents = 0;
+let evTimer = null, evState = null, evSending = false, ownEvents = 0;
 function eventsChanged() {
   if (!shared) return;
+  evState = 'saving';
   clearTimeout(evTimer);
   evTimer = setTimeout(async () => {
     evTimer = null;
+    if (evSending) { eventsChanged(); return; }
+    evSending = true;
+    let failed = null;
     const doc = shared.eventsDoc, base = doc.savedAt;
     doc.plan.events = window.Events.fromDecision(doc.plan.events || [], (plan.events || []).filter(e => !e.local), ID, KEYS);
     const next = { savedAt: new Date().toISOString(), plan: doc.plan };
     try {
       ownEvents = Date.now();
       const w = await fetch('/api/data/plans/events', { method: 'PUT', headers: Object.assign({ 'content-type': 'application/json' }, base ? { 'if-match': base } : {}), body: JSON.stringify(next, null, 2) });
-      if (w.status === 409) { setStatus('conflict'); return; }
-      if (!w.ok) throw new Error('Save failed: ' + w.status);
-      doc.savedAt = next.savedAt;
-      shared = sharedFrom(shared.hub);
-    } catch (e) { setStatus('error'); }
+      if (!w.ok && w.status !== 409) throw new Error('Save failed: ' + w.status);
+      if (w.status === 409) { failed = 'conflict'; canSave = false; clearTimeout(saveTimer); }
+      else { doc.savedAt = next.savedAt; shared = sharedFrom(shared.hub); }
+    } catch (e) { failed = 'error'; }
+    evSending = false;
+    evState = evTimer ? 'saving' : failed;
+    settled();
+    if (savePending && !saving) { savePending = false; flushSave(); }
   }, 800);
 }
 function planToSave() {
   const out = JSON.parse(JSON.stringify(plan));
   if (!shared) return out;
   out.events = (out.events || []).filter(e => e.local);
-  if (!out.events.length) delete out.events;
+  if (!out.events.length && !DEFAULTS.events.some(e => e.local)) delete out.events;
   const A = shared.assumptions || {};
   for (const [k, a] of Object.entries(D.ASSUMPTION_KEYS)) if (A[a] != null && out.global && +out.global[k] === +A[a] && +DEFAULTS.global[k] !== +A[a]) delete out.global[k];
   return out;
 }
-let ownWrite = 0, liveT = null;
+let ownWrite = 0, liveT = null, liveDue = null, reads = 0, reading = 0, behind = false;
+function liveReload() {
+  clearTimeout(liveT);
+  liveT = setTimeout(async () => {
+    if (unwritten()) return;
+    if (liveDue === 'page') { location.reload(); return; }
+    const before = changes, turn = reading = ++reads;
+    liveDue = null;
+    setStatus('loading');
+    const next = await loadShared().catch(() => undefined);
+    if (reading !== turn) return;
+    reading = 0; behind = next === undefined;
+    if (changes !== before) liveDue = liveDue || 'shared';
+    else if (next) { shared = next; adoptShared(); renderAll(); }
+    settled();
+  }, 400);
+}
 function connectLive() {
   if (!canSave) return;
   const elsewhere = k => k !== 'plan/' + ID && !k.startsWith('notes/');
@@ -833,29 +880,33 @@ function connectLive() {
       const keys = m.keys || [], mine = keys.includes('plan/' + ID) && Date.now() - ownWrite > 3000, def = keys.includes('decision/' + ID);
       if (!mine && !def && !keys.some(elsewhere)) return;
       if (keys.every(k => k === 'plans/events') && Date.now() - ownEvents < 3000) return;
-      clearTimeout(liveT);
-      liveT = setTimeout(async () => {
-        if (saving || dirty) return;
-        if (mine || def) { location.reload(); return; }
-        shared = await loadShared(); adoptShared(); renderAll();
-      }, 400);
+      if (mine || def) liveDue = 'page'; else liveDue = liveDue || 'shared';
+      liveReload();
     };
     ws.onclose = () => setTimeout(open, retry = Math.min(retry * 2, 10000));
   })();
   fetch('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' }).catch(() => {});
 }
 
+async function savedPlan() {
+  try {
+    const r = await fetch('/api/data/plan/' + ID, { cache: 'no-store' });
+    if (r.status === 404) return {};
+    if (!r.ok) throw new Error(`plan/${ID}: ${r.status}`);
+    return (await r.json()) || {};
+  } catch (e) { throw Object.assign(new Error(e.message), { unread: 'plan' }); }
+}
 async function boot() {
   fetch('/ui/logos.svg').then(r => r.text()).then(t => { $('#sprite-host').innerHTML = t; }).catch(() => {});
   const get = async key => { const r = await fetch('/api/data/' + key, { cache: 'no-store' }); if (!r.ok) throw new Error(`${key}: ${r.status}`); return r.json(); };
   DOC = await get('decision/' + ID);
-  const saved = await get('plan/' + ID).catch(() => ({}));
+  const saved = await savedPlan();
+  canSave = true;
+  shared = await loadShared();
   DEFAULTS = D.normalize(DOC.plan || {});
   plan = mergeDeep(D.clone(DEFAULTS), saved.plan || {});
   base = saved.savedAt || null;
-  canSave = true;
   KEYS = Object.keys(plan.options || {});
-  shared = await loadShared();
   adoptShared();
   ledgerKey = costsKey = KEYS[0];
   document.title = `${DOC.title || 'Decision'} · Pepper`;
@@ -873,9 +924,16 @@ async function boot() {
   setStatus(canSave ? 'saved' : 'readonly');
   connectLive();
 }
-boot().catch(err => {
-  setStatus('error');
+const UNREAD = {
+  plan: '<h2>Your saved plan couldn’t be loaded</h2><p>So no numbers are shown here, and nothing is saved over your plan. If trying again doesn’t help, reload Pepper: your sign-in may have run out.</p>',
+  shared: '<h2>Your balances and budget couldn’t be loaded</h2><p>This simulation starts from them, so no numbers are shown here, and nothing is saved. If trying again doesn’t help, reload Pepper: your sign-in may have run out.</p>',
+};
+function notLoaded(err) {
+  setStatus('error', 'Couldn’t load');
   $('#problems').hidden = false;
-  $('#problems').innerHTML = `<div class="card"><div class="card-head"><div><h2>This decision couldn’t be loaded</h2><p>${esc(err.message)}. It needs a saved simulation named <span class="mono">${esc(ID || '…')}</span>; open it from Pepper.</p></div></div></div>`;
-});
+  $('#problems').innerHTML = `<div class="card" role="alert"><div class="card-head"><div>${UNREAD[err.unread]
+    || `<h2>This decision couldn’t be loaded</h2><p>${esc(err.message)}. It needs a saved simulation named <span class="mono">${esc(ID || '…')}</span>; open it from Pepper.</p>`}</div><button type="button" class="btn sm" data-act="retry">Try again</button></div></div>`;
+}
+const start = () => { setStatus('loading'); boot().catch(notLoaded); };
+start();
 })();

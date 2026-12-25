@@ -220,9 +220,9 @@ function profileFor(plan, key, kind, y) {
 }
 
 function costsYear(plan, key) {
-  const G = plan.global, N = (((plan.options[key] || {}).expenses || {}).city) || {};
+  const G = plan.global, O = plan.options[key] || {}, N = (O.expenses || {}).city || {};
   const ys = Object.keys(N).filter(k => /^\d{4}$/.test(k)).map(Number);
-  return +G.costsYear || (ys.length ? Math.min(...ys) : parseD(G.asOf).y + 1);
+  return +G.costsYear || (ys.length ? Math.min(...ys) : +O.costsYear || parseD(G.asOf).y + 1);
 }
 function costsFor(plan, key, kind, y) {
   const r = profileFor(plan, key, kind, y), G = plan.global;

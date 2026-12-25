@@ -2,6 +2,7 @@
 const Ex = require('../core/expenses.js');
 const Ev = require('../core/events.js');
 const Tax = require('../core/tax.js');
+const { saveIfAsRead } = require('./stores/together.js');
 
 const DAY = 864e5, NUM = new Map(), STR = new Map(), DIM = new Map();
 const dnum = s => { let v = NUM.get(s); if (v === undefined) NUM.set(s, (v = Date.UTC(+s.slice(0, 4), +s.slice(5, 7) - 1, +s.slice(8, 10)) / DAY)); return v; };
@@ -584,7 +585,11 @@ class D1Table {
     await this.db.batch(drop.concat(rows.map(r => this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at').bind(r.key, r.body, r.savedAt, now))));
   }
   async swap(row, ifMatch) {
-    const r = await this.db.prepare('UPDATE demo_docs SET body = ?2, saved_at = ?3, updated_at = ?4 WHERE key = ?1 AND (saved_at = ?5 OR saved_at IS NULL)').bind(row.key, row.body, row.savedAt, new Date().toISOString(), ifMatch).run();
+    const r = await this.db.prepare('INSERT INTO demo_docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at WHERE demo_docs.saved_at = ?5 OR demo_docs.saved_at IS NULL').bind(row.key, row.body, row.savedAt, new Date().toISOString(), ifMatch || null).run();
+    return !!(r.meta && r.meta.changes);
+  }
+  async swapTogether(rows) {
+    const r = await saveIfAsRead(this.db, 'demo_docs', rows, new Date().toISOString()).run();
     return !!(r.meta && r.meta.changes);
   }
   async remove(key) { await this.db.prepare('DELETE FROM demo_docs WHERE key = ?1').bind(key).run(); }
@@ -610,14 +615,13 @@ class DemoStore {
   async putDoc(key, text, o) {
     o = o || {};
     const row = put(key, text, (parse(text, {}) || {}).savedAt);
-    if (o.guard && o.ifMatch) {
-      if (await this.table.swap(row, o.ifMatch)) return { ok: true };
-      const cur = await this.getDoc(key);
-      if (cur) return { conflict: cur.savedAt };
-    }
+    if (o.guard) return (await this.table.swap(row, o.ifMatch)) ? { ok: true } : { conflict: ((await this.getDoc(key)) || { savedAt: null }).savedAt };
     await this.table.replace(null, [row]);
     if (key === 'budgets/txn-overrides') await this.relabel(text);
     return { ok: true };
+  }
+  async saveDocsTogether(rows) {
+    return (await this.table.swapTogether(rows)) ? { ok: true } : { conflict: true };
   }
   async relabel(text) {
     const D = build(this.today, (parse(text, {}) || {}).overrides || {});
@@ -677,8 +681,13 @@ class TabTable {
   }
   async swap(row, ifMatch) {
     const cur = this.rows.get(row.key);
-    if (!cur || (cur.savedAt && cur.savedAt !== ifMatch)) return false;
+    if (cur && cur.savedAt && cur.savedAt !== ifMatch) return false;
     await this.replace(null, [row]);
+    return true;
+  }
+  async swapTogether(rows) {
+    if (rows.some(r => (this.rows.has(r.key) ? this.rows.get(r.key).body : null) !== r.was)) return false;
+    await this.replace(null, rows.map(r => put(r.key, r.text, (parse(r.text, {}) || {}).savedAt)));
     return true;
   }
   async remove(key) { this.rows.delete(key); this.keep(key); }

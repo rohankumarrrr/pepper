@@ -11,7 +11,7 @@ const signed = v => (v > 0.5 ? '+' : v < -0.5 ? '−' : '') + usd(Math.abs(Math.
 const given = v => v != null && v !== '';
 const canPayOverTime = c => c.amex && /gold|platinum|green/i.test(c.name);
 const WHO = { family: 'Family', brokerage: 'Brokerage', loan: 'Amex loan', payOverTime: 'Pay Over Time' };
-let CTX = null, EL = null, saveT = null, SEL = null, LEVERS = [], draw = () => {};
+let CTX = null, EL = null, SEL = null, LEVERS = [], draw = () => {};
 
 const user = () => (CTX.doc.plan = CTX.doc.plan || {});
 const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
@@ -19,14 +19,16 @@ function setPath(o, p, v) { const ks = p.split('.'); let x = o; for (let i = 0; 
 const fromDefaults = p => (/^settings\./.test(p) ? getPath({ settings: CF.DEFAULTS }, p) : undefined);
 const valueOf = p => { const v = getPath(CTX.plan, p); return v === undefined ? fromDefaults(p) : v; };
 const baseOf = p => { const v = getPath(CTX.defaults, p); return v === undefined ? fromDefaults(p) : v; };
+const saves = new Map();
 function save() {
-  CTX.setStatus('saving');
-  clearTimeout(saveT);
-  saveT = setTimeout(async () => {
-    const base = CTX.doc.savedAt, doc = { savedAt: new Date().toISOString(), plan: CTX.doc.plan };
-    try { await CTX.put(`plan/${CTX.id}`, doc, base ? { 'if-match': base } : {}); CTX.doc.savedAt = doc.savedAt; CTX.setStatus('saved'); }
-    catch (e) { CTX.setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
-  }, 600);
+  const { id, doc: held, put, setStatus, changed } = CTX, key = `plan/${id}`;
+  changed(key);
+  if (!saves.has(id)) saves.set(id, window.Kit.saver(600));
+  saves.get(id)(async () => {
+    const base = held.savedAt, doc = { savedAt: new Date().toISOString(), plan: held.plan };
+    try { await put(key, doc, base ? { 'if-match': base } : {}); held.savedAt = doc.savedAt; setStatus('saved'); }
+    catch (e) { setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
+  });
 }
 function change(path, value, except) {
   if (value === undefined) return;

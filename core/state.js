@@ -130,10 +130,22 @@ function applyBrokerageGains(S, year) {
 }
 
 function followTax(S, y) {
-  const t = S.tax[y];
   applyBankInterest(S, y); applyBankDividends(S, y); applyFidelityConversion(S, y); applyBrokerageGains(S, y);
-  delete t.result;
-  t.bankChanged = JSON.stringify(t.inputs) !== JSON.stringify(t.stored);
+  delete S.tax[y].result;
+}
+function takeTax(S, y, inputs, saved) {
+  S.tax[y] = { inputs: clone(inputs), saved: saved || null };
+  followTax(S, y);
+}
+const FOLLOWED = new Set(['feed', 'fidelity', 'sales']);
+function retakeTax(S, y, inputs) {
+  const shown = otherIncomeOf(S, y);
+  takeTax(S, y, inputs, S.tax[y].saved);
+  for (const [k, input] of Object.entries(otherIncomeOf(S, y))) {
+    if (!shown[k] || !FOLLOWED.has(input.status) || shown[k].status !== input.status) continue;
+    input.amount = shown[k].amount;
+    if (shown[k].planned) input.planned = shown[k].planned; else delete input.planned;
+  }
 }
 
 function withShared(S, d, plan, defaults) {
@@ -215,10 +227,7 @@ function load(S, data) {
     catch (e) { S.invError = e.message; }
   }
   S.sales = [];
-  for (const y of S.taxYears) {
-    S.tax[y] = { inputs: clone(doc(`taxes/${y}/inputs`)), stored: doc(`taxes/${y}/inputs`), saved: doc(`taxes/${y}/estimate`) || null };
-    followTax(S, y);
-  }
+  for (const y of S.taxYears) takeTax(S, y, doc(`taxes/${y}/inputs`), doc(`taxes/${y}/estimate`));
   S.taxYear = S.taxYears[S.taxYears.length - 1] || null;
   for (const d of S.decisions) {
     const def = doc(`decision/${d.id}`) || {};
@@ -459,7 +468,7 @@ function build(data, opt) {
 const api = {
   build, load, fromHub, summaryOf, handoffFor, planEvents, mergeDeep, isArchived, kindsFor, netOf, partsOfBal, baseDecision, forecastCtx,
   payOfOption, payPartsOfOption, vestsOfOption, investOfOption, withShared, simulateDecision, refreshPlannedPeriods, settle, planGoal,
-  netWorthTimeline, bankInterest, bankDividends, fidelityConversion, applyBankInterest, applyBankDividends, applyFidelityConversion, brokerageGains, applyBrokerageGains, plannedSales,
+  netWorthTimeline, bankInterest, bankDividends, fidelityConversion, applyBankInterest, applyBankDividends, applyFidelityConversion, brokerageGains, applyBrokerageGains, FOLLOWED, retakeTax, plannedSales,
   openingFor, bankRun, latestBalances, flowModel, flowAlerts, rewards, alerts, cashFlow,
 };
 if (node) module.exports = api; else root.PepperState = api;

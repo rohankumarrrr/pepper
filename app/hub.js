@@ -26,17 +26,22 @@ async function get(key) {
   if (!r.ok) throw new Error(`${key}: ${r.status}`);
   return /json/.test(r.headers.get('content-type') || '') ? r.json() : r.text();
 }
-const ownWrites = new Map();
+const ownWrites = new Map(), unwritten = new Map();
+let changes = 0, loads = 0, said = ['loading'];
+function changed(key) { unwritten.set(key, { failed: null }); setStatus('saving'); }
 async function put(key, data, headers) {
-  const text = typeof data === 'string';
+  const text = typeof data === 'string', change = unwritten.get(key);
   ownWrites.set(key, Date.now());
-  const r = await call('/api/data/' + key, {
-    method: 'PUT', body: text ? data : JSON.stringify(data, null, 2),
-    headers: Object.assign({ 'content-type': text ? 'text/markdown' : 'application/json' }, headers || {}),
-  });
-  if (r.status === 409) { const e = new Error('conflict'); e.code = 'conflict'; throw e; }
-  if (!r.ok) throw new Error('Save failed: ' + r.status);
-  return r.json();
+  try {
+    const r = await call('/api/data/' + key, {
+      method: 'PUT', body: text ? data : JSON.stringify(data, null, 2),
+      headers: Object.assign({ 'content-type': text ? 'text/markdown' : 'application/json' }, headers || {}),
+    });
+    if (r.status === 409) { const e = new Error('conflict'); e.code = 'conflict'; throw e; }
+    if (!r.ok) throw new Error('Save failed: ' + r.status);
+    if (unwritten.get(key) === change) unwritten.delete(key);
+    return r.json();
+  } catch (e) { if (change) change.failed = e.code === 'conflict' ? 'conflict' : 'error'; throw e; }
 }
 
 const S = {
@@ -46,8 +51,18 @@ const S = {
   get today() { return todayStr(); },
 };
 
+function statusNow() {
+  const [s, text] = said, left = [...unwritten.values()], failed = left.find(x => x.failed);
+  if (!/^(saved|ready)$/.test(s)) return said;
+  return failed ? [failed.failed] : left.length ? ['saving'] : loads ? ['loading'] : [s, text];
+}
 function setStatus(s, text) {
-  const el = $('#save-status');
+  if (s === 'saving') changes++;
+  said = [s, text];
+  showStatus();
+}
+function showStatus() {
+  const el = $('#save-status'), [s, text] = statusNow();
   el.dataset.s = s;
   el.dataset.said = text || { loading: 'Loading…', saved: 'All changes saved', saving: 'Saving…', error: 'Couldn’t save. Try again.', conflict: 'Changed elsewhere. Reload to continue.', ready: 'Up to date' }[s] || s;
   syncNote();
@@ -194,7 +209,16 @@ async function readHub() {
   return r.json();
 }
 async function loadAll() {
-  const H = await readHub(), docs = H.docs;
+  const before = changes, waiting = [...unwritten.values()].some(x => !x.failed);
+  loads++;
+  showStatus();
+  try {
+    const H = await readHub();
+    if (S.hubDocs && (waiting || changes !== before)) scheduleReload(); else build(H);
+  } finally { loads--; showStatus(); }
+}
+function build(H) {
+  const docs = H.docs;
   S.hubDocs = docs;
   for (const d of docs.decisions) {
     const def = docs[`decision/${d.id}`], flow = def.type === 'cashflow', doc = docs[`plan/${d.id}`];
@@ -202,6 +226,7 @@ async function loadAll() {
     S.planDocs[d.id] = flow && !(doc && doc.plan) ? { savedAt: null, plan: {} } : doc;
   }
   PS.load(S, PS.fromHub(H));
+  redoTaxEdits();
   if (S.invError) console.error('Investments', S.invError);
   for (const d of S.decisions) if (!S.models[d.id].error) styleModel(d.id);
   const failed = S.decisions.map(d => S.models[d.id]).find(M => M.error);
@@ -470,7 +495,7 @@ function pageCtx(arg, sub) {
     S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, categories: CATS(), labels: Object.fromEntries(CATS()),
     summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
     netWorth: netWorthNow, nwPoints,
-    syncTaxEvents,
+    syncTaxEvents, editTax, saveTax,
     alerts: () => PS.alerts(S, { A: summary() && summary().A, pullError: S.pullError, taxResult, flowModel: flowModelOrNull, rewards: rewardsNow }),
     alertAction: async (act, id) => {
       if (act.startsWith('go:')) { location.hash = act.slice(3); return; }
@@ -483,9 +508,15 @@ function pageCtx(arg, sub) {
         route();
         return;
       }
+      if (act === 'filed' && S.taxYear) {
+        const year = S.taxYear, on = todayStr();
+        editTax(year, I => { I.filed = on; });
+        await saveTax();
+        route();
+        return;
+      }
       try {
         if (act === 'dismiss') { S.alertsDoc.dismissed[id] = todayStr(); await put('profile/alerts', S.alertsDoc); }
-        if (act === 'filed' && S.taxYear) { S.tax[S.taxYear].inputs.filed = todayStr(); await put(`taxes/${S.taxYear}/inputs`, S.tax[S.taxYear].inputs); }
         setStatus('saved');
       } catch (e) { setStatus('error'); }
       route();
@@ -494,7 +525,7 @@ function pageCtx(arg, sub) {
       through: (li.coverage || {}).transactionsThrough, expenses: S.expenses, events: S.events, reminders: S.reminders, path: S.path, periods: (S.periods.plan || {}).periods, labels: Object.fromEntries(CATS()) }); },
     writes: () => S.writes, readWaiting,
     flowCtx: (id, tab) => flowCtx(id, S.decisions.find(x => x.id === id), tab || 'overview'),
-    get, put, call, setStatus, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
+    get, put, call, setStatus, changed, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
     checkSetup: async () => { const r = await call('/api/refresh', { cache: 'no-store' }); setNeeds((await r.json()).needs || null); },
     reload: async () => { await loadAll(); route(); }, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
     rerender: () => route(),
@@ -524,7 +555,7 @@ const OV = window.Overview;
 
 const todayStr = () => { const d = new Date(); return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`; };
 function budgetCtx() {
-  return { doc: S.periods, daily: S.daily, balances: S.balances, accounts: S.accounts, categories: CATS(), lastImport: S.lastImport, today: todayStr(), put, setStatus, setSub, actions: $('#page-actions'), refresh: refreshBanks,
+  return { doc: S.periods, daily: S.daily, balances: S.balances, accounts: S.accounts, categories: CATS(), lastImport: S.lastImport, today: todayStr(), put, setStatus, changed, setSub, actions: $('#page-actions'), refresh: refreshBanks,
     costSources, goal: PS.planGoal(S),
     events: S.events, eventsDoc: S.eventsDoc, path: S.path, onEventsChanged: resyncEvents, deposits: S.deposits, actuals: S.actuals, bills: S.bills, transactions: S.transactions,
     openingFor: day => PS.openingFor(S, PS.netWorthTimeline(S), day),
@@ -557,7 +588,7 @@ function flowCtx(id, d, tab) {
   return {
       setTitle: html => { $('#page-title').innerHTML = html; },
       id, d, tab: tab || 'overview', model: PS.flowModel(S, id), rerun: plan => PS.flowModel(S, id, plan), defaults: S.models[id].defaults, styles: S.models[id].styles,
-      doc: S.planDocs[id], plan: S.plans[id], today: todayStr(), panel, put, setStatus, setSub, actions: $('#page-actions'),
+      doc: S.planDocs[id], plan: S.plans[id], today: todayStr(), panel, put, setStatus, changed, setSub, actions: $('#page-actions'),
       expenses: S.expenses, taxEstimated: (() => { const r = S.taxYear ? taxResult(S.taxYear) : null; return r ? { year: S.taxYear, inputs: r.estimatedInputs || [] } : null; })(),
       merged: user => mergeDeep(JSON.parse(JSON.stringify(S.models[id].defaults)), user || {}),
       saved: () => { S.plans[id] = mergeDeep(JSON.parse(JSON.stringify(S.models[id].defaults)), S.planDocs[id].plan || {}); },
@@ -575,17 +606,68 @@ function flowCtx(id, d, tab) {
 const addParam = new URLSearchParams(location.search).get('add');
 if (addParam) { S.capture = addParam; try { history.replaceState(null, '', location.pathname + '#capture'); } catch (e) {  } }
 
-let taxSyncing = false;
+let taxEdits = [], taxSaving = Promise.resolve(), taxSyncing = false;
+const redoTaxEdits = () => taxEdits.forEach(e => { if (S.tax[e.year]) e.change(S.tax[e.year].inputs); });
+const taxKey = year => `taxes/${year}/inputs`;
+function editTax(year, change) { taxEdits.push({ year: String(year), change }); change(S.tax[year].inputs); changed(taxKey(year)); }
+function taxUnsaved() {
+  for (const { year } of taxEdits) { const waiting = unwritten.get(taxKey(year)); if (waiting && !waiting.failed) waiting.failed = 'error'; }
+  setStatus('error');
+  showTaxUnsaved(true);
+}
+async function readTax(year) {
+  const doc = await get(taxKey(year));
+  if (!doc || typeof doc !== 'object' || !Object.keys(doc).length) throw new Error(`The ${year} tax inputs couldn’t be read`);
+  return doc;
+}
+function saveTax() {
+  setStatus('saving');
+  taxSaving = taxSaving.then(writeTax).then(() => { setStatus(taxEdits.length ? 'saving' : 'saved'); showTaxUnsaved(false); syncTaxEvents(); }, taxUnsaved);
+  return taxSaving;
+}
+async function writeTax() {
+  for (const year of new Set(taxEdits.map(e => e.year))) {
+    const edits = taxEdits.filter(e => e.year === year);
+    PS.retakeTax(S, year, await putTax(year, edits, 3));
+    taxEdits = taxEdits.filter(e => !edits.includes(e));
+    redoTaxEdits();
+    const r = taxResult(year);
+    if (r) await put(`taxes/${year}/estimate`, r).catch(() => {});
+  }
+}
+async function putTax(year, edits, tries) {
+  const inputs = await readTax(year), base = inputs.savedAt;
+  edits.forEach(e => e.change(inputs));
+  inputs.savedAt = new Date().toISOString();
+  try { await put(taxKey(year), inputs, base ? { 'if-match': base } : {}); } catch (e) {
+    if (e.code !== 'conflict' || tries <= 1) throw e;
+    return putTax(year, edits, tries - 1);
+  }
+  return inputs;
+}
+let taxNote = null;
+function showTaxUnsaved(unsaved) {
+  if (!taxNote) {
+    if (!unsaved) return;
+    taxNote = document.createElement('div');
+    taxNote.id = 'tax-unsaved'; taxNote.className = 'toast gpanel pl-toast'; taxNote.setAttribute('role', 'alert');
+    document.body.appendChild(taxNote);
+  }
+  taxNote.hidden = !unsaved;
+  taxNote.innerHTML = unsaved ? '<span class="pl-tw">Pepper couldn’t save your tax change. Keep this page open and try again.</span><button type="button" class="btn sm pri">Try again</button>' : '';
+  taxNote.onclick = e => { if (e.target.closest('button')) saveTax().then(route); };
+}
+const planBehindTax = year => { const r = taxResult(year); return r && !ledgerSync(r).every(x => x.inSync) ? r : null; };
 async function syncTaxEvents() {
   const year = S.taxYear;
-  if (year && S.tax[year].bankChanged) {
-    S.tax[year].bankChanged = false;
-    try { await put(`taxes/${year}/inputs`, S.tax[year].inputs); await put(`taxes/${year}/estimate`, taxResult(year)); } catch (e) {  }
-  }
-  const r = year ? taxResult(year) : null;
-  if (!r || taxSyncing || ledgerSync(r).every(x => x.inSync)) return;
+  if (!year || taxSyncing || taxEdits.length || !planBehindTax(year)) return;
   taxSyncing = true;
-  try { await applyTaxToPlan(r, true); } finally { taxSyncing = false; }
+  try {
+    PS.retakeTax(S, year, await readTax(year));
+    redoTaxEdits();
+    const r = taxEdits.length ? null : planBehindTax(year);
+    if (r) await applyTaxToPlan(r, true);
+  } catch (e) {  } finally { taxSyncing = false; }
 }
 async function applyTaxToPlan(result, quiet) {
   if (!quiet) setStatus('saving');

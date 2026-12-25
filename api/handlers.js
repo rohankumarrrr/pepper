@@ -1,5 +1,6 @@
 'use strict';
 const { spec, SERIES } = require('./keys.js');
+const { stampOtherThan } = require('./clock.js');
 const Ex = require('../core/expenses.js');
 const SIM = require('../core/simulation.js');
 const CF = require('../core/cashflow.js');
@@ -38,8 +39,9 @@ async function data(store, req) {
   try { incoming = JSON.parse(req.body); } catch (e) { return text(400, 'Bad JSON'); }
   if (!incoming || typeof incoming !== 'object') return text(400, 'Expected an object');
   if (s.guard) {
-    if (typeof incoming.plan !== 'object' || incoming.plan === null) return text(400, 'Missing plan');
-    incoming = { savedAt: typeof incoming.savedAt === 'string' ? incoming.savedAt : new Date().toISOString(), plan: incoming.plan };
+    if (!s.flat && (typeof incoming.plan !== 'object' || incoming.plan === null)) return text(400, 'Missing plan');
+    const savedAt = typeof incoming.savedAt === 'string' ? incoming.savedAt : new Date().toISOString();
+    incoming = s.flat ? Object.assign(incoming, { savedAt }) : { savedAt, plan: incoming.plan };
     const bad = await newProblems(store, s, incoming.plan);
     if (bad.length) return text(400, `${s.key} wasn't saved: ${listed(bad)}`);
   }
@@ -130,7 +132,7 @@ async function simulations(store, req) {
   const flow = doc => doc && doc.type === 'cashflow';
   const check = doc => (flow(doc) ? CF.check(doc) : SIM.check(doc));
   const entryFor = (doc, prev) => Object.assign({}, prev || { status: 'deciding', opened: today }, flow(doc) ? { type: 'cashflow' } : {}, {
-    title: doc.title, kind: doc.kind || (prev && prev.kind) || (flow(doc) ? 'Cash flow' : 'Job offer'), summary: doc.summary || '',
+    title: doc.title, kind: doc.kind || (prev && prev.kind) || (flow(doc) ? 'Cash flow' : 'Job offer'), summary: doc.summary != null ? doc.summary : (prev && prev.summary) || '',
     options: Object.entries(flow(doc) ? doc.plan.paths : doc.plan.options).map(([key, O]) => Object.assign({}, ((prev && prev.options) || []).find(x => x.key === key) || {}, { key, name: O.name })),
   });
   const setBase = (entry, base) => {
@@ -158,12 +160,18 @@ async function simulations(store, req) {
   const current = await store.getDoc(`decision/${id}`);
   if (current && o.doc) {
     const cur = JSON.parse(current.text);
-    if (o.savedAt && cur.savedAt && o.savedAt !== cur.savedAt) return out(409, { error: 'conflict', savedAt: cur.savedAt });
+    const over = await store.getDoc(`plan/${id}`), version = (over && JSON.parse(over.text).savedAt) || null;
+    for (const [read, now] of [[o.savedAt, cur.savedAt], [o.planSavedAt, version]]) if ((read || null) !== (now || null)) return out(409, { error: 'conflict', savedAt: now || null });
     const errs = check(o.doc);
     if (errs.length) return out(400, { error: 'invalid', errors: errs });
-    o.doc.savedAt = now;
-    await store.putDoc(`decision/${id}`, JSON.stringify(o.doc, null, 2) + '\n', {});
-    await store.putDoc(`plan/${id}`, JSON.stringify({ savedAt: now, plan: {} }, null, 2) + '\n', {});
+    const { plan, saved } = flow(o.doc) ? { plan: o.doc.plan, saved: {} } : SIM.asTerms(cur.plan || {}, o.doc.plan);
+    const savedAt = stampOtherThan(cur.savedAt, version);
+    Object.assign(o.doc, { plan, savedAt });
+    const r = await store.saveDocsTogether([
+      { key: `decision/${id}`, text: JSON.stringify(o.doc, null, 2) + '\n', was: current.text },
+      { key: `plan/${id}`, text: JSON.stringify({ savedAt, plan: saved }, null, 2) + '\n', was: over ? over.text : null },
+    ]);
+    if (r.conflict) return out(409, { error: 'conflict' });
     reg[k] = Object.assign({ id }, entryFor(o.doc, reg[k]));
     changed.push(`decision/${id}`, `plan/${id}`);
   } else if (o.meta) {

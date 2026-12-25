@@ -9,8 +9,7 @@ async function read(key) {
 }
 async function write(row, key) {
   for (let attempt = 0; attempt < 2; attempt++) {
-    let doc = {};
-    try { doc = await read('budgets/txn-overrides'); } catch (e) {  }
+    let doc = await read('budgets/txn-overrides').catch(() => { throw new Error('Couldn’t save that. Try again.'); });
     if (!doc || typeof doc.overrides !== 'object' || !doc.overrides) doc = { note: 'One transaction\'s category, as you filed it.', overrides: {} };
     doc.overrides[row.id] = { key, was: row.key || 'uncategorized', name: row.name, date: row.date, amount: row.amount, setOn: today(), by: 'you' };
     const r = await fetch('/api/data/budgets/txn-overrides', { method: 'PUT', headers: { 'content-type': 'application/json' }, body: JSON.stringify(doc, null, 2) });

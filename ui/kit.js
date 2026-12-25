@@ -422,8 +422,18 @@ function journal(host, id, opts) {
       } catch (e) { if (o.setStatus) o.setStatus('error'); }
     });
   };
-  host.innerHTML = card('<p class="note-p">Loading…</p>');
-  fetch(`/api/data/notes/${id}`, { cache: 'no-store' }).then(r => (r.ok ? r.text() : '')).then(t => { text = t; view(); }).catch(() => { text = ''; view(); });
+  const load = async () => {
+    host.innerHTML = card('<p class="note-p">Loading…</p>');
+    try {
+      const r = await fetch(`/api/data/notes/${id}`, { cache: 'no-store' });
+      if (!r.ok || !/markdown/.test(r.headers.get('content-type') || '')) throw new Error(`notes/${id}: ${r.status}`);
+      text = await r.text(); view();
+    } catch (e) {
+      host.innerHTML = card('<p class="note-p" role="alert">Your notes couldn’t be loaded, so they can’t be edited yet.</p>', '<button type="button" class="btn sm" data-j-retry>Try again</button>');
+      host.querySelector('[data-j-retry]').addEventListener('click', load);
+    }
+  };
+  load();
 }
 
 if (!EMBED && !SITE.repo && window.HTMLScriptElement && HTMLScriptElement.supports && HTMLScriptElement.supports('speculationrules')) {
@@ -1534,5 +1544,19 @@ function phFoldCard(card, name, label) {
 
 const short = (long, s) => (s == null || s === long ? long : `<span class="t-l">${long}</span><span class="t-s">${s}</span>`);
 
-root.Kit = { site: SITE, demo, cacheKey, $, $$, esc, usd, usdK, sgn, pct, trim, niceTicks, drawChart, scrub, pageKeys, tipRow, placeTip, hideTip, optionStyles, scrollCue, detToggle, detClass, mdToHtml, journal, fold, reflow, growText, keys, palette, help, modal, inspPanel, sheet, rowSheet, iconPicker, phOpen, phFoldCard, swipe, SWIPE, short, hscroll: hsInit, phone: PHONE, tabs };
+function saver(waitMs) {
+  let timer = null, sending = false, next = null;
+  const send = async work => {
+    if (sending) { next = work; return; }
+    sending = true;
+    try { await work(); } finally {
+      const waiting = next;
+      sending = false; next = null;
+      if (waiting) send(waiting);
+    }
+  };
+  return work => { clearTimeout(timer); timer = setTimeout(() => send(work), waitMs); };
+}
+
+root.Kit = { site: SITE, demo, cacheKey, saver, $, $$, esc, usd, usdK, sgn, pct, trim, niceTicks, drawChart, scrub, pageKeys, tipRow, placeTip, hideTip, optionStyles, scrollCue, detToggle, detClass, mdToHtml, journal, fold, reflow, growText, keys, palette, help, modal, inspPanel, sheet, rowSheet, iconPicker, phOpen, phFoldCard, swipe, SWIPE, short, hscroll: hsInit, phone: PHONE, tabs };
 })(window);

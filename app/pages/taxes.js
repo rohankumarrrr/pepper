@@ -10,6 +10,16 @@ const SETTLED = new Set(['confirmed', 'feed', 'fidelity', 'sales']);
 const shownStatus = x => x.shown || x.status;
 const getPath = (o, p) => p.split('.').reduce((a, k) => (a == null ? a : a[k]), o);
 function setPath(o, p, v) { const ks = p.split('.'); let x = o; for (let i = 0; i < ks.length - 1; i++) x = x[ks[i]] = x[ks[i]] || {}; x[ks[ks.length - 1]] = v; }
+const parentOf = p => p.slice(0, p.lastIndexOf('.'));
+function pin(input, status, amount) {
+  if (window.PepperState.FOLLOWED.has(input.status)) { input.amount = amount; delete input.planned; }
+  input.status = status;
+}
+function type(I, p, v) {
+  const input = getPath(I, parentOf(p));
+  if (input && window.PepperState.FOLLOWED.has(input.status)) pin(input, 'estimated', v);
+  setPath(I, p, v);
+}
 const dl = U.dateLabel, mon = ym => `${U.dateLabel(ym + '-01').split(' ')[0]} ${ym.slice(0, 4)}`;
 let OWN = null, saveT = null;
 const shut = () => setTimeout(() => { if (OWN && !OWN.drawer) { const p = document.getElementById('hub-insp'); if (p) p.hidden = true; OWN = null; } }, 0);
@@ -220,60 +230,58 @@ function render(el, ctx) {
   ctx.setSub(`${y} returns`);
   ctx.actions.innerHTML = (S.taxYears || []).length > 1 ? `<div class="seg glass" role="group" aria-label="Tax year">${S.taxYears.map(v => `<button type="button" data-year="${v}" aria-pressed="${+v === +y}">${v}</button>`).join('')}</div>` : '';
   ctx.actions.onclick = e => { const b = e.target.closest && e.target.closest('[data-year]'); if (b && S.view === 'taxes') { S.taxYear = +b.dataset.year; ctx.rerender(); } };
-  const I = S.tax[y].inputs;
   const draw = () => {
-    const r = ctx.taxResult(y), list = inputsOf(ctx, I, y), sync = r && ctx.ledgerSync(r).some(s => !s.inSync);
+    const I = S.tax[y].inputs, r = ctx.taxResult(y), list = inputsOf(ctx, I, y), sync = r && ctx.ledgerSync(r).some(s => !s.inSync);
     el.innerHTML = r ? `${heroHTML(ctx, r, y, I, list, sync)}${returnsHTML(r, I)}<div class="grid tax-low">${inputsHTML(list)}${futureHTML(ctx)}</div>${filedHTML(I, r, y)}`
       : `${U.empty('These inputs can’t be estimated yet', S.tax[y].error || 'Check the inputs below.')}${inputsHTML(list)}`;
     return list;
   };
   let list = draw();
-  const save = () => {
+  const change = fn => {
+    ctx.editTax(y, fn);
     list = draw();
     ctx.setStatus('saving');
     clearTimeout(saveT);
-    saveT = setTimeout(async () => {
-      try {
-        await ctx.put(`taxes/${y}/inputs`, I);
-        const r = ctx.taxResult(y);
-        await ctx.put(`taxes/${y}/estimate`, r);
-        ctx.setStatus('saved');
-        if (r && ctx.ledgerSync(r).some(s => !s.inSync)) await ctx.applyTaxToPlan(r, true);
-      } catch (e) { ctx.setStatus('error'); }
-    }, 700);
+    saveT = setTimeout(async () => { await ctx.saveTax(); if (S.view === 'taxes') ctx.rerender(); }, 700);
   };
+  const shown = p => getPath(S.tax[y].inputs, p);
   const edit = key => {
-    const items = key ? list.filter(x => x.key === key) : list;
-    const body = openPanel(ctx, key ? titleOf(items[0]) : `Your ${y} inputs`, `<div class="tax-eds">${items.map(x => editorHTML(x, I)).join('')}</div>`);
-    const again = () => { const host = body.querySelector('.tax-eds'); if (host) host.innerHTML = (key ? list.filter(x => x.key === key) : list).map(x => editorHTML(x, I)).join(''); };
+    const now = () => { const I = S.tax[y].inputs; return inputsOf(ctx, I, y).filter(x => !key || x.key === key).map(x => editorHTML(x, I)).join(''); };
+    const body = openPanel(ctx, key ? titleOf(list.find(x => x.key === key)) : `Your ${y} inputs`, `<div class="tax-eds">${now()}</div>`);
+    const again = () => { const host = body.querySelector('.tax-eds'); if (host) host.innerHTML = now(); };
     body.oninput = e => {
-      const d = e.target.dataset || {}, v = e.target.value;
-      if (d.tx) setPath(I, d.tx, +v || 0);
-      else if (d.txText) setPath(I, d.txText, v);
-      else if (d.txTyped) setPath(I, `typedReturns.${d.txTyped}`, { amount: v === '' || !isFinite(+v) ? null : +v });
-      else return;
-      save();
+      const { tx, txText, txTyped } = e.target.dataset || {}, v = e.target.value;
+      if (tx) change(I => type(I, tx, +v || 0));
+      else if (txText) change(I => setPath(I, txText, v));
+      else if (txTyped) change(I => setPath(I, `typedReturns.${txTyped}`, { amount: v === '' || !isFinite(+v) ? null : +v }));
     };
     body.onchange = e => {
-      const d = e.target.dataset || {}, v = e.target.value;
-      if (d.txPick) setPath(I, d.txPick, v || null);
-      else if (d.txState && v) { const w = getPath(I, d.txState); if (!w.workState) w.workState = v; setPath(w, `stateWages.${v}`, +(w.stateWages || {})[v] || 0); setPath(w, `stateWithheld.${v}`, +(w.stateWithheld || {})[v] || 0); }
+      const { txPick, txState } = e.target.dataset || {}, v = e.target.value;
+      if (txPick) change(I => setPath(I, txPick, v || null));
+      else if (txState && v) change(I => { const w = getPath(I, txState); if (!w.workState) w.workState = v; setPath(w, `stateWages.${v}`, +(w.stateWages || {})[v] || 0); setPath(w, `stateWithheld.${v}`, +(w.stateWithheld || {})[v] || 0); });
       else return;
-      save(); again();
+      again();
     };
     body.onclick = e => {
       const b = e.target.closest && e.target.closest('[data-tx-seg], [data-tx-confirm], [data-tx-follow], [data-tx-drop]');
       if (!b) return;
-      if (b.dataset.txDrop) {
-        if (!window.confirm(`Remove the W-2 from ${I.w2[+b.dataset.txDrop].employer}?`)) return;
-        I.w2.splice(+b.dataset.txDrop, 1);
-        save(); ctx.panel.set(false); shut();
+      const { txSeg, txConfirm, txFollow, txDrop, val, on } = b.dataset;
+      if (txDrop) {
+        const w = shown('w2')[+txDrop], was = JSON.stringify(w);
+        if (!window.confirm(`Remove the W-2 from ${w.employer}?`)) return;
+        change(I => { const k = (I.w2 || []).findIndex(x => JSON.stringify(x) === was); if (k >= 0) I.w2.splice(k, 1); });
+        ctx.panel.set(false); shut();
         return;
       }
-      if (b.dataset.txSeg) setPath(I, b.dataset.txSeg, JSON.parse(b.dataset.val));
-      else if (b.dataset.txConfirm) setPath(I, b.dataset.txConfirm, 'confirmed');
-      else { const x = list.find(z => z.key === b.dataset.txFollow); setPath(I, `${x.path}.status`, b.dataset.on || 'estimated'); x.follow.use(); }
-      save(); again();
+      if (txSeg) change(I => setPath(I, txSeg, JSON.parse(val)));
+      else if (txConfirm) { const p = parentOf(txConfirm), { amount } = shown(p); change(I => pin(getPath(I, p), 'confirmed', amount)); }
+      else {
+        const x = list.find(z => z.key === txFollow), input = shown(x.path);
+        input.status = on || 'estimated'; x.follow.use();
+        const { status, amount, planned } = input;
+        change(I => (on ? Object.assign(getPath(I, x.path), { status, amount, planned }) : pin(getPath(I, x.path), status, amount)));
+      }
+      again();
     };
   };
   const filing = id => {
@@ -298,7 +306,7 @@ function render(el, ctx) {
   el.onclick = e => {
     const b = e.target.closest && e.target.closest('[data-tx-edit], [data-tx-sync], [data-tx-filing], [data-tx-w2]');
     if (!b) return;
-    if (b.dataset.txW2 != null) { (I.w2 || (I.w2 = [])).push({ employer: 'New employer', federalWages: 0, federalWithheld: 0, stateWages: {}, stateWithheld: {}, status: 'estimated' }); save(); edit(`w2-${I.w2.length - 1}`); return; }
+    if (b.dataset.txW2 != null) { change(I => { (I.w2 || (I.w2 = [])).push({ employer: 'New employer', federalWages: 0, federalWithheld: 0, stateWages: {}, stateWithheld: {}, status: 'estimated' }); }); edit(`w2-${shown('w2').length - 1}`); return; }
     if (b.dataset.txFiling) filing(b.dataset.txFiling);
     else if (b.dataset.txSync != null) ctx.applyTaxToPlan(ctx.taxResult(y), false);
     else edit(b.dataset.txEdit);
@@ -309,8 +317,9 @@ function render(el, ctx) {
     const t = e.target;
     if (!t.dataset || t.dataset.txSlide == null) return;
     if (+t.value < 96) { t.value = 0; slid(t, 0); return; }
-    I.filed = ctx.today;
-    try { await ctx.put(`taxes/${y}/inputs`, I); ctx.setStatus('saved'); } catch (err) { ctx.setStatus('error'); }
+    const on = ctx.today;
+    ctx.editTax(y, I => { I.filed = on; });
+    await ctx.saveTax();
     ctx.rerender();
   };
 }

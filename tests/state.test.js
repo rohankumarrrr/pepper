@@ -16,15 +16,15 @@ const demoData = async () => {
 };
 const loaded = data => ST.load({ today: TODAY, plans: {}, models: {}, tax: {} }, data);
 
-test('a load says which tax year’s inputs moved to follow the accounts, and stops saying so once they’re saved', async () => {
-  const data = await demoData(), S = loaded(data), year = S.taxYear;
-  const saved = data.docs[`taxes/${year}/inputs`].otherIncome.taxableInterest, now = S.tax[year].inputs.otherIncome.taxableInterest;
-  assert.strictEqual(saved.status, 'feed');
-  assert.notStrictEqual(now.amount, saved.amount);
-  assert.strictEqual(S.tax[year].bankChanged, true);
+test('a load fills the tax inputs that follow the accounts, whatever amount is stored, and leaves the stored ones alone', async () => {
+  const data = await demoData(), stored = JSON.stringify(data.docs), S = loaded(data), year = S.taxYear;
+  const interest = docs => docs[`taxes/${year}/inputs`].otherIncome.taxableInterest, now = S.tax[year].inputs.otherIncome.taxableInterest;
+  assert.strictEqual(interest(data.docs).status, 'feed');
+  assert.notStrictEqual(now.amount, interest(data.docs).amount);
+  assert.strictEqual(JSON.stringify(data.docs), stored);
 
-  data.docs[`taxes/${year}/inputs`] = S.tax[year].inputs;
-  assert.strictEqual(loaded(data).tax[year].bankChanged, false);
+  interest(data.docs).amount = 8080;
+  assert.deepStrictEqual(loaded(data).tax[year].inputs.otherIncome.taxableInterest, now);
 });
 
 test('planning the budget periods hands back the saved periods that changed, and nothing once they’re saved', async () => {

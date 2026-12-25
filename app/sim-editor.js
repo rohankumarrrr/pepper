@@ -2,7 +2,7 @@
 'use strict';
 const { $, $$, esc } = window.Kit;
 const D = window.Decision, SIM = window.Simulation;
-let st = null, CTX = null, EL = null;
+let st = null, CTX = null, EL = null, opening = null, openAt = '';
 
 const clone = o => JSON.parse(JSON.stringify(o));
 const getIn = (o, p) => p.split('.').reduce((a, k) => (a == null ? undefined : a[k]), o);
@@ -19,6 +19,14 @@ function mergeDeep(base, saved) {
 const money = v => (v == null || v === '' ? '' : '$' + Math.round(+v).toLocaleString('en-US'));
 const LOCK = '<svg viewBox="0 0 12 12" aria-hidden="true"><rect x="2.5" y="5.5" width="7" height="5" fill="none" stroke="currentColor"/><path d="M4 5.5V4a2 2 0 0 1 4 0v1.5" fill="none" stroke="currentColor"/></svg>';
 
+window.addEventListener('hashchange', () => { if (location.hash === openAt) return; opening = null; if (st) st.away = true; });
+const readFrom = s => JSON.stringify([(s.prevDoc || {}).savedAt, s.planSavedAt, s.entry]);
+async function read(key, ifNone) {
+  const r = await fetch(`/api/data/${key}`, { cache: 'no-store' });
+  if (r.status === 404 && ifNone) return ifNone;
+  if (!r.ok) throw new Error(`${key}: ${r.status}`);
+  return r.json();
+}
 async function load(ctx) {
   const id = ctx.id, entry = id ? ctx.decisions.find(d => d.id === id) : null, M = id ? ctx.models[id] : null;
   const template = await fetch('/api/data/decision-template', { cache: 'no-store' }).then(r => r.json()).catch(() => null);
@@ -39,9 +47,9 @@ async function load(ctx) {
     s.form = { title: '', summary: '', kind: 'Job offer', horizon: +ctx.today.slice(0, 4) + 5, options: [{ pending: true }], factors: [], sliders: null };
   } else {
     s.mode = 'edit';
-    s.prevDoc = await fetch(`/api/data/decision/${id}`, { cache: 'no-store' }).then(r => r.json());
-    const saved = (ctx.planDocs[id] || {}).plan || {};
-    s.form = SIM.toForm(Object.assign({}, s.prevDoc, { plan: mergeDeep(s.prevDoc.plan, saved) }), entry);
+    const [terms, saved] = await Promise.all([read(`decision/${id}`), read(`plan/${id}`, {})]);
+    Object.assign(s, { prevDoc: terms, planSavedAt: saved.savedAt || null, shown: Object.assign({}, terms, { plan: mergeDeep(terms.plan, saved.plan || {}) }) });
+    s.form = SIM.toForm(s.shown, entry);
     const L = s.prevDoc.locked || {};
     for (const { key } of s.form.options) s.locks[key] = { vesting: !!L[`options.${key}.equity.vestPcts`], refreshVesting: !!L[`options.${key}.equity.refreshVestPcts`] };
   }
@@ -68,21 +76,23 @@ function f(label, path, type, o) {
 const seg = (path, opts, cur, lock) => `<div class="seg" role="group">${opts.map(([v, l]) => `<button type="button" data-seg="${path}" data-val="${esc(v)}" aria-pressed="${String(cur) === String(v)}"${lock ? ' disabled' : ''}>${esc(l)}</button>`).join('')}</div>`;
 
 function render(el, ctx) {
-  CTX = ctx; EL = el;
-  const target = ctx.id || 'new';
-  if (!st || st.target !== target) {
-    el.innerHTML = '<p class="note-p">Loading…</p>';
-    load(ctx).then(s => { st = Object.assign(s, { target }); draw(); }).catch(e => { el.innerHTML = `<p class="note-p">Couldn’t open this simulation: ${esc(e.message)}</p>`; });
-    return;
-  }
-  draw();
+  CTX = ctx; EL = el; openAt = location.hash;
+  const target = ctx.id || 'new', holds = () => st && st.target === target;
+  if (holds() && (st.mode === 'new' || !st.away)) { st.away = false; draw(); return; }
+  el.innerHTML = '<p class="note-p">Loading…</p>';
+  const mine = opening = load(ctx).then(s => {
+    if (opening !== mine) return;
+    if (!holds() || readFrom(st) !== readFrom(s)) st = Object.assign(s, { target });
+    st.away = false;
+    draw();
+  }).catch(e => { if (opening === mine) el.innerHTML = `<p class="note-p">Couldn’t open this simulation: ${esc(e.message)}</p>`; });
 }
 function draw() {
   const F = st.form, ctx = CTX;
   $('#page-title').textContent = st.mode === 'new' ? 'Add a simulation' : `Edit ${F.title || 'simulation'}`;
   ctx.setSub(st.mode === 'new' ? 'Fill in what you know; everything else starts from a sensible default. It starts where your plan’s forecast has you.' : 'Saving makes what its dashboard shows now the simulation itself.', st.mode === 'new' ? 'Fill in what you know; the rest starts from defaults.' : undefined);
   if (ctx.actions) {
-    ctx.actions.innerHTML = `<a class="btn sm" href="${st.mode === 'new' ? '#overview' : `#sim/${esc(st.id)}`}">Cancel</a><button type="button" class="btn sm primary" data-se-act="save"${st.saving ? ' disabled aria-busy="true"' : ''}>${st.saving ? 'Saving…' : st.mode === 'new' ? 'Save simulation' : 'Save changes'}</button>`;
+    ctx.actions.innerHTML = `<a class="btn sm" href="${st.mode === 'new' ? '#overview' : `#sim/${esc(st.id)}`}" data-se-act="cancel">Cancel</a><button type="button" class="btn sm primary" data-se-act="save"${st.saving ? ' disabled aria-busy="true"' : ''}>${st.saving ? 'Saving…' : st.mode === 'new' ? 'Save simulation' : 'Save changes'}</button>`;
     $$('[data-se-act]', ctx.actions).forEach(b => b.addEventListener('click', () => act(b.dataset.seAct, b)));
   }
   EL.innerHTML = `
@@ -105,7 +115,7 @@ function aboutCard() {
       ${f(F.options.length > 1 ? 'What you’re deciding' : 'Summary', 'summary', 'textarea', { placeholder: 'What each one is, in a line', wide: true })}
       ${f('Kind', 'kind', 'text', { placeholder: 'Job offer' })}
       ${f(F.options.length > 1 ? 'Compare through' : 'Project through', 'horizon', 'num', { step: 1, min: +CTX.today.slice(0, 4) + 2, hint: 'December of this year.' })}
-      <div class="field"><label for="se-base">Your plan follows</label><select id="se-base" data-se-base>${[['', 'Not this simulation']].concat(named.map(e => [e.key || '', e.option.name])).map(([v, l]) => `<option value="${esc(v)}" ${st.base === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
+      <div class="field"><label for="se-base">Your plan follows</label><select id="se-base" data-se-base>${[['', 'Not this simulation']].concat(named.map(e => [e.key, e.option.name])).map(([v, l]) => `<option value="${esc(v)}" ${st.base === v ? 'selected' : ''}>${esc(l)}</option>`).join('')}</select>
         <span class="hint">The option your budget, forecast and Net worth follow.${others.length ? ` Choosing one takes it from ${others.map(d => esc(d.title)).join(', ')}.` : ''}</span></div>
     </div></div>`;
 }
@@ -164,7 +174,7 @@ function optionCard(i) {
 }
 
 function costsTable(i) {
-  const O = st.form.options[i].option, X = O.expenses || (O.expenses = {}), p = `options.${i}.option.expenses`;
+  const O = st.form.options[i].option, X = O.expenses || {}, p = `options.${i}.option.expenses`;
   const cols = [['preStart', 'Before you start']].concat(D.livesAtHome(O) ? [['home', 'At home']] : []), where = D.cityOf(O).full;
   if (O.moveOn != null) {
     const inCity = X.city || {};
@@ -250,15 +260,16 @@ function scorecardCard() {
   return `<details class="card disc se-card"${st.openScore ? ' open' : ''} data-score><summary><h2>Scorecard</h2><span class="note-p">What money doesn’t capture: each factor weighted 1–5 and scored 1–5 per option.</span></summary>
     ${F.factors.length ? `<div class="tbl-wrap"><table class="tbl edit se-mini"><thead><tr><th>Factor</th><th class="r">Weight</th>${named.map(e => `<th class="r">${esc(e.option.name)}</th>`).join('')}<th></th></tr></thead><tbody>
       ${F.factors.map((x, j) => `<tr><td><input type="text" data-se="factors.${j}.name" value="${esc(x.name || '')}" aria-label="Factor"></td>
-        <td class="r">${score(`factors.${j}.weight`, x.weight)}</td>${named.map(e => `<td class="r">${score(`factors.${j}.scores.${e.key}`, (x.scores || {})[e.key])}</td>`).join('')}
+        <td class="r">${score(`factors.${j}.weight`, x.weight)}</td>${named.map(e => `<td class="r">${score(`factors.${j}.scores.${e.key}`, scoreOf(x, e))}</td>`).join('')}
         <td><button type="button" class="icon-btn" data-se-act="del-factor" data-k="${j}" aria-label="Remove factor">×</button></td></tr>`).join('')}
     </tbody></table></div>` : '<p class="note-p">No factors yet.</p>'}
     <div class="row-actions"><button type="button" class="btn sm add" data-se-act="add-factor">Add a factor</button></div></details>`;
 }
-const score = (path, v) => `<select data-se="${path}" data-num="1" aria-label="Score">${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${+v === n ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
+const scoreOf = (x, e) => { const v = (x.scores || {})[e.key]; return v == null && e.fresh ? 3 : v; };
+const score = (path, v) => `<select data-se="${path}" data-num="1" aria-label="Score">${v == null ? '<option value="" selected disabled>—</option>' : ''}${[1, 2, 3, 4, 5].map(n => `<option value="${n}" ${+v === n ? 'selected' : ''}>${n}</option>`).join('')}</select>`;
 
 function slidersCard() {
-  const opts = Object.fromEntries(st.form.options.filter(e => !e.pending).map(e => [e.key || SIM.optionKey(e.option.name, []), e.option]));
+  const opts = Object.fromEntries(st.form.options.filter(e => !e.pending).map(e => [e.key, e.option]));
   const cat = SIM.sliderCatalog(opts), chosen = st.form.sliders ? new Set(st.form.sliders) : new Set(cat.filter(s => s.on).map(s => s.path));
   return `<details class="card disc se-card"${st.openSliders ? ' open' : ''} data-sliders><summary><h2>Sliders on its dashboard</h2><span class="note-p">The what-ifs you can drag; “compare through” is always there.</span></summary>
     ${cat.length ? `<div class="se-sliders">${cat.map(s => `<label class="field check"><input type="checkbox" data-se-slider="${esc(s.path)}" ${chosen.has(s.path) ? 'checked' : ''}><span>${esc(s.label)}</span></label>`).join('')}</div>` : '<p class="note-p">Pick a preset for each option first.</p>'}</details>`;
@@ -329,17 +340,19 @@ function wire() {
   $$('[data-se-act]', EL).forEach(b => b.addEventListener('click', () => act(b.dataset.seAct, b)));
 }
 
+const unsavedKey = () => `new-${st.added = (st.added || 0) + 1}`, isUnsaved = key => key.startsWith('new-');
 function act(a, el) {
   const F = st.form, i = el && el.dataset.i != null ? +el.dataset.i : null, k = el && el.dataset.k != null ? +el.dataset.k : null;
   const O = i != null && F.options[i] && F.options[i].option;
   if (a === 'save') return save();
+  if (a === 'cancel') { if (st.mode === 'edit') st = null; return; }
   if (a === 'preset') {
     const src = st.sources[el.dataset.preset], opt = SIM.fromPreset(el.dataset.preset === 'blank' ? null : el.dataset.preset, st.sources, { today: CTX.today, lately: st.lately });
     if (el.dataset.preset === 'blank') opt.name = `Option ${i + 1}`;
-    F.options[i] = { option: opt, presetLabel: `Started from: ${src.label.replace(/^A copy/, 'a copy')}`, fresh: true };
+    F.options[i] = { key: unsavedKey(), option: opt, presetLabel: `Started from: ${src.label.replace(/^A copy/, 'a copy')}`, fresh: true };
   }
   if (a === 'add') F.options.push({ pending: true });
-  if (a === 'remove') { const gone = F.options[i].key; F.options.splice(i, 1); if (F.sliders && gone) F.sliders = F.sliders.filter(p => !p.startsWith(`options.${gone}.`)); if (st.base === gone) st.base = ''; }
+  if (a === 'remove') { const gone = F.options[i].key; F.options.splice(i, 1); if (F.sliders && gone) F.sliders = F.sliders.filter(p => !p.startsWith(`options.${gone}.`)); if (st.base === gone) st.base = ''; for (const fx of F.factors) if (fx.scores) delete fx.scores[gone]; }
   if (a === 'lately' && st.lately) { O.expenses = O.expenses || {}; O.expenses.preStart = clone(st.lately); O.expenses.home = Object.assign(clone(st.lately), { commute: ((O.expenses.home || {}).commute) || st.lately.commute || 0 }); }
   if (a === 'add-level') { O.pay = O.pay || {}; O.pay.levels = O.pay.levels || [{ name: 'Level 1', base: +O.pay.base || 0 }]; const prev = O.pay.levels[O.pay.levels.length - 1]; O.pay.levels.push({ name: `Level ${O.pay.levels.length + 1}`, after: 2, base: Math.round((+prev.base || 0) * 1.15 / 1000) * 1000, grant: 0, refresh: 0 }); }
   if (a === 'del-level') O.pay.levels.splice(k, 1);
@@ -347,43 +360,44 @@ function act(a, el) {
   if (a === 'del-perk') O.perks.splice(k, 1);
   if (a === 'add-outcome') (O.equity.outcomes = O.equity.outcomes || []).push({ name: 'New outcome', valuation: 0, prob: 0 });
   if (a === 'del-outcome') O.equity.outcomes.splice(k, 1);
-  if (a === 'add-factor') { F.factors.push({ name: '', weight: 3, scores: Object.fromEntries(F.options.filter(e => !e.pending).map(e => [e.key || SIM.optionKey(e.option.name, []), 3])) }); st.openScore = true; }
+  if (a === 'add-factor') { F.factors.push({ fresh: true, name: '', weight: 3, scores: Object.fromEntries(F.options.filter(e => !e.pending).map(e => [e.key, 3])) }); st.openScore = true; }
   if (a === 'del-factor') F.factors.splice(k, 1);
   draw();
 }
 
 function keyed() {
-  const taken = [];
-  for (const e of st.form.options) {
-    if (e.pending) continue;
-    const old = e.key;
-    if (!e.key) e.key = SIM.optionKey(e.option.name, taken);
+  const F = st.form, taken = F.options.filter(e => !e.pending && !isUnsaved(e.key)).map(e => e.key);
+  for (const e of F.options.filter(x => !x.pending && isUnsaved(x.key))) {
+    const old = e.key, from = `options.${old}.`;
+    e.key = SIM.optionKey(e.option.name, taken);
     taken.push(e.key);
-    if (old !== e.key) for (const fx of st.form.factors) if (fx.scores && old in fx.scores) { fx.scores[e.key] = fx.scores[old]; delete fx.scores[old]; }
+    for (const fx of F.factors) if (fx.scores && old in fx.scores) { fx.scores[e.key] = fx.scores[old]; delete fx.scores[old]; }
+    if (F.sliders) F.sliders = F.sliders.map(p => (p.startsWith(from) ? `options.${e.key}.${p.slice(from.length)}` : p));
+    if (st.base === old) st.base = e.key;
   }
-  for (const fx of st.form.factors) { fx.scores = fx.scores || {}; for (const e of st.form.options) if (e.key && fx.scores[e.key] == null) fx.scores[e.key] = 3; }
+  for (const { key } of F.options.filter(e => e.fresh)) for (const fx of F.factors) { fx.scores = fx.scores || {}; if (fx.scores[key] == null) fx.scores[key] = 3; }
 }
 async function save() {
   const F = st.form;
   st.errors = [];
   if (F.options.some(e => e.pending)) st.errors.push('Pick where each option starts, or remove the empty one.');
   keyed();
-  for (const fx of F.factors) for (const k of Object.keys(fx.scores || {})) fx.scores[k] = +fx.scores[k];
   if (st.base && !F.options.some(e => e.key === st.base)) st.base = '';
   const start = CTX.startBalances() || {};
-  const doc = SIM.buildDecision(F, { today: CTX.today, birthYear: CTX.birthYear, start, template: st.template, baseGlobal: CTX.baseGlobal }, st.prevDoc);
+  const doc = SIM.buildDecision(F, { today: CTX.today, birthYear: CTX.birthYear, start, template: st.template, baseGlobal: CTX.baseGlobal, entry: st.entry }, st.shown);
   st.errors.push(...SIM.check(doc));
   const req = async () => {
-    const out = st.mode === 'new' ? await post('/api/simulations', 'POST', { doc, base: st.base || null }) : await post(`/api/simulations/${st.id}`, 'PUT', { doc, savedAt: st.prevDoc && st.prevDoc.savedAt, base: st.base || null });
+    const out = st.mode === 'new' ? await post('/api/simulations', 'POST', { doc, base: st.base || null }) : await post(`/api/simulations/${st.id}`, 'PUT', { doc, savedAt: st.prevDoc && st.prevDoc.savedAt, planSavedAt: st.planSavedAt, base: st.base || null });
     return out.id;
   };
   if (st.errors.length) { draw(); window.UI.scrollTo(0, true); return; }
+  const mine = st;
   st.saving = true; draw();
   try {
     const id = await req();
-    st = null;
+    if (st === mine) st = null;
     if (CTX.opened) CTX.opened(id); else location.href = window.Kit.site.dashboard(id);
-  } catch (e) { st.saving = false; st.errors = [e.message]; draw(); window.UI.scrollTo(0, true); }
+  } catch (e) { mine.saving = false; mine.errors = [e.message]; if (st === mine && !mine.away) { draw(); window.UI.scrollTo(0, true); } }
 }
 async function post(url, method, body) {
   const r = await fetch(url, { method, headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) });

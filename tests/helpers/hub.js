@@ -13,7 +13,7 @@ function makeStore(seed) {
     async putDoc(key, text, o) {
       o = o || {};
       let savedAt = null; try { savedAt = JSON.parse(text).savedAt || null; } catch (e) {}
-      if (o.guard && o.ifMatch) { const cur = docs.get(key); if (cur && cur.savedAt && cur.savedAt !== o.ifMatch) return { conflict: cur.savedAt }; }
+      if (o.guard) { const cur = docs.get(key); if (cur && cur.savedAt && cur.savedAt !== o.ifMatch) return { conflict: cur.savedAt }; }
       docs.set(key, { text, savedAt });
       return { ok: true };
     },
@@ -27,16 +27,36 @@ function makeStore(seed) {
   };
 }
 
-function makeDom(onScript, absent, cookie) {
+const unescaped = t => t.replace(/&lt;/g, '<').replace(/&gt;/g, '>').replace(/&quot;/g, '"').replace(/&#39;/g, "'").replace(/&amp;/g, '&');
+const camel = k => k.replace(/-(\w)/g, (m, c) => c.toUpperCase());
+function controlsIn(html, el) {
+  return [...html.matchAll(/<(input|textarea|select|button|a|details)\b((?:\s+[\w-]+(?:="[^"]*")?)*)\s*>/g)].map(m => {
+    const attrs = Object.fromEntries([...m[2].matchAll(/([\w-]+)(?:="([^"]*)")?/g)].map(a => [a[1], unescaped(a[2] || '')])), node = el(m[1], true);
+    const inside = html.slice(m.index + m[0].length).split(`</${m[1]}>`)[0];
+    for (const [k, v] of Object.entries(attrs)) if (k.startsWith('data-')) node.dataset[camel(k.slice(5))] = v;
+    node.type = attrs.type || m[1]; node.checked = 'checked' in attrs; node.disabled = 'disabled' in attrs;
+    node.value = m[1] === 'textarea' ? unescaped(inside) : m[1] === 'select' ? unescaped((inside.match(/<option value="([^"]*)" selected/) || inside.match(/<option value="([^"]*)"/) || [])[1] || '') : attrs.value || '';
+    return node;
+  });
+}
+
+function makeDom(onScript, absent, cookie, pressable) {
   const bySel = new Map(), added = new Map(), missing = new Set(absent || []);
   const place = c => { if (c && c.id) added.set('#' + c.id, c); return c; };
-  function el(tag) {
+  function el(tag, drawnInPage) {
     const store = { tagName: String(tag || 'div').toUpperCase(), dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' }, children: [], childNodes: [], innerHTML: '', textContent: '', value: '', hidden: false, attributes: {}, options: [] };
+    const lastHeard = {}, drawn = { html: null, controls: [] };
+    const controls = sel => {
+      const by = pressable && /^\[data-([\w-]+)\]$/.exec(sel);
+      if (!by) return [];
+      if (drawn.html !== store.innerHTML) Object.assign(drawn, { html: store.innerHTML, controls: controlsIn(String(store.innerHTML), el) });
+      return drawn.controls.filter(c => camel(by[1]) in c.dataset);
+    };
     const classList = { add() {}, remove() {}, toggle() {}, contains() { return false; }, replace() {} };
     const fns = {
-      querySelector: sel => getSel(sel), querySelectorAll: () => [], getElementsByTagName: () => [], getElementsByClassName: () => [],
-      closest: () => null, matches: () => false, contains: () => false,
-      addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; },
+      querySelector: sel => getSel(sel), querySelectorAll: controls, getElementsByTagName: () => [], getElementsByClassName: () => [],
+      closest: () => (drawnInPage ? el('div') : null), matches: () => false, contains: () => false,
+      addEventListener(t, f) { lastHeard[t] = f; }, emit: (t, e) => lastHeard[t](e), removeEventListener() {}, dispatchEvent() { return true; },
       appendChild: c => { if (c && c.tagName === 'SCRIPT') onScript(c); return place(c); }, prepend: (...cs) => { store.children.unshift(...cs.map(place)); }, append: (...cs) => { store.children.push(...cs.map(place)); }, remove() {}, insertBefore: c => c, removeChild: c => c, replaceWith() {}, replaceChildren() {}, insertAdjacentHTML() {}, insertAdjacentElement() {}, after() {}, before() {},
       setAttribute(k, v) { store.attributes[k] = String(v); }, getAttribute: k => (k in store.attributes ? store.attributes[k] : null), removeAttribute(k) { delete store.attributes[k]; }, hasAttribute: k => k in store.attributes, toggleAttribute() {},
       getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0 }),
@@ -57,17 +77,17 @@ function makeDom(onScript, absent, cookie) {
     });
   }
   function getSel(sel) { if (added.has(sel)) return added.get(sel); if (missing.has(sel)) return null; if (!bySel.has(sel)) bySel.set(sel, el('div')); return bySel.get(sel); }
-  const documentElement = el('html'), head = el('head'), body = el('body');
+  const documentElement = el('html'), head = el('head'), body = el('body'), listeners = {};
   const document = {
     documentElement, head, body, cookie: cookie || '', readyState: 'complete', visibilityState: 'visible',
     querySelector: getSel, querySelectorAll: () => [], getElementById: id => getSel('#' + id), createElement: t => el(t), createElementNS: (ns, t) => el(t), createTextNode: () => el('text'),
-    createDocumentFragment: () => el("frag"), addEventListener() {}, removeEventListener() {}, dispatchEvent() { return true; }, activeElement: null, hasFocus: () => false, execCommand() {},
+    createDocumentFragment: () => el("frag"), addEventListener(type, f) { (listeners[type] = listeners[type] || []).push(f); }, removeEventListener() {}, dispatchEvent() { return true; }, activeElement: null, hasFocus: () => false, execCommand() {},
   };
-  return { document, getSel, bySel };
+  return { document, getSel, bySel, fire: (type, target) => (listeners[type] || []).forEach(f => f({ type, target, preventDefault() {} })) };
 }
 
 async function run(root, opts) {
-  const seed = opts.seed, store = makeStore(seed), API = require(path.join(root, 'api', 'handlers.js'));
+  const seed = opts.seed, store = opts.store || makeStore(seed), API = require(path.join(root, 'api', 'handlers.js'));
   const log = [];
   let nowMs = opts.now;
   const RealDate = Date;
@@ -75,13 +95,13 @@ async function run(root, opts) {
     constructor(...a) { if (a.length === 0) super(nowMs); else super(...a); }
     static now() { return nowMs; }
   }
-  const intervals = [];
+  const intervals = [], heard = {}, listen = (type, f) => { (heard[type] = heard[type] || []).push(f); };
   const ctx = {};
   const dom = makeDom(scriptEl => {
     const rel = String(scriptEl.src).replace(/^\//, '');
     try { vm.runInContext(fs.readFileSync(path.join(root, rel), 'utf8'), ctx, { filename: rel }); setTimeout(() => scriptEl.onload && scriptEl.onload(), 0); }
     catch (e) { setTimeout(() => scriptEl.onerror && scriptEl.onerror(e), 0); }
-  }, opts.absent, opts.cookie);
+  }, opts.absent, opts.cookie, opts.pressable);
   const resp = (status, body, type) => ({ ok: status >= 200 && status < 300, status, type: 'basic', headers: { get: () => type }, json: async () => (typeof body === 'string' ? JSON.parse(body) : body), text: async () => (typeof body === 'string' ? body : JSON.stringify(body)) });
   async function fetch(url, o) {
     o = o || {};
@@ -97,6 +117,12 @@ async function run(root, opts) {
       if (r.text !== undefined) return resp(r.status, r.text, r.type || 'text/plain');
       return resp(r.status, r.json, 'application/json');
     }
+    const sim = url.match(/^\/api\/simulations(?:\/([a-z0-9-]+))?$/);
+    if (sim) {
+      log.push({ method: o.method, key: `simulations/${sim[1] || ''}`, body: o.body });
+      const r = await API.simulations(store, { method: o.method, id: sim[1], body: o.body });
+      return resp(r.status, r.text !== undefined ? r.text : r.json, 'application/json');
+    }
     if (url === '/api/hub') { const r = await API.hub(store); return resp(r.status, r.raw, 'application/json'); }
     if (url.startsWith('/api/refresh')) return resp(200, { skipped: true, needs: opts.needs || null }, 'application/json');
     return resp(200, '', 'text/plain');
@@ -108,7 +134,7 @@ async function run(root, opts) {
   Object.assign(ctx, {
     console: opts.quiet ? { log() {}, warn() {}, error: (...a) => log.push({ consoleError: a.map(String).join(' ') }), info() {} } : console,
     Date: FakeDate, Math, JSON, Intl, Promise, URLSearchParams, URL, Map, Set, WeakMap, Symbol, Error, TypeError, Array, Object, Number, String, Boolean, RegExp, Proxy, Reflect,
-    setTimeout: (f, ms) => setTimeout(f, Math.min(ms || 0, 5)), clearTimeout, setInterval: (f, ms) => { intervals.push({ f, ms }); return intervals.length; }, clearInterval() {},
+    setTimeout: (f, ms) => { const long = ms >= 1000, t = setTimeout(f, long ? ms / 100 : Math.min(ms || 0, 5)); if (long) t.unref(); return t; }, clearTimeout, setInterval: (f, ms) => { intervals.push({ f, ms }); return intervals.length; }, clearInterval() {},
     requestAnimationFrame: () => 0, cancelAnimationFrame() {}, queueMicrotask,
     fetch, document: dom.document, localStorage: { getItem: k => (storage.has(k) ? storage.get(k) : null), setItem: (k, v) => storage.set(k, String(v)), removeItem: k => storage.delete(k) },
     sessionStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -119,7 +145,7 @@ async function run(root, opts) {
     ResizeObserver: class { observe() {} unobserve() {} disconnect() {} }, IntersectionObserver: class { observe() {} unobserve() {} disconnect() {} }, MutationObserver: class { observe() {} disconnect() {} },
     WebSocket: class { constructor() { this.readyState = 0; } send() {} close() {} }, Event: class { constructor(t) { this.type = t; } }, CustomEvent: class { constructor(t, o) { this.type = t; this.detail = o && o.detail; } },
     HTMLElement: class {}, HTMLScriptElement: class {}, Element: class {}, Node: class {}, CSS: { escape: s => s, supports: () => false }, innerWidth: 1280, innerHeight: 800, devicePixelRatio: 1, scrollY: 0,
-    addEventListener() {}, removeEventListener() {}, scrollTo() {}, getSelection: () => ({ removeAllRanges() {} }), performance: { now: () => 0 }, structuredClone,
+    addEventListener: listen, removeEventListener() {}, scrollTo() {}, getSelection: () => ({ removeAllRanges() {} }), performance: { now: () => 0 }, structuredClone,
     TextEncoder, TextDecoder, atob, btoa, crypto: globalThis.crypto, AbortController, Blob: class {},
   });
   ctx.window = ctx; ctx.self = ctx; ctx.globalThis = ctx;
@@ -144,6 +170,7 @@ window.__boot = () => boot();
       return fill(dom.getSel(sel || '#view').innerHTML, 0);
     },
     setNow(ms) { nowMs = ms; },
+    async go(hash) { ctx.location.hash = hash; (heard.hashchange || []).forEach(f => f({ type: 'hashchange' })); await settle(); },
     async boot() { await ctx.__boot(); await settle(); },
     tick: async () => { for (const i of intervals.filter(x => x.ms === 60000)) i.f(); await settle(); },
   };

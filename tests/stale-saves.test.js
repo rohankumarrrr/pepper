@@ -1,0 +1,254 @@
+const test = require('node:test');
+const assert = require('node:assert');
+const fs = require('fs');
+const path = require('path');
+const { run } = require('./helpers/hub.js');
+const root = path.join(__dirname, '..');
+const API = require(path.join(root, 'api', 'handlers.js'));
+const Demo = require(path.join(root, 'api', 'demo.js'));
+const Fidelity = require(path.join(root, 'core', 'fidelity.js'));
+
+const DAY = '2026-11-19', NOW = Date.parse(`${DAY}T17:00:00Z`), OFFER = Demo.SIM_ID, FLOW = Demo.FLOW_ID;
+const EARLIER = '2026-11-18T09:12:00.000Z', SAVED = 'All changes saved';
+
+async function open(opts) {
+  const B = Demo.build(DAY), docs = Object.assign({}, B.docs), held = [], puts = [], asking = new Map();
+  if (opts.docs) opts.docs(docs);
+  let store = null, ready;
+  const started = new Promise(r => { ready = r; });
+  const answer = async (key, method, o, resp) => {
+    await started;
+    const r = key === 'hub' ? await API.hub(store) : await API.data(store, { method, key, body: o.body, ifMatch: (o.headers || {})['if-match'] || (o.headers || {})['If-Match'] || null });
+    if (method !== 'GET') puts.push({ key, status: r.status });
+    return r.raw !== undefined ? resp(r.status, r.raw, 'application/json') : r.text !== undefined ? resp(r.status, r.text, r.type || 'text/plain') : resp(r.status, r.json, 'application/json');
+  };
+  const R = await run(root, Object.assign({ seed: { docs, series: B.series }, now: NOW, quiet: true, fetch: async (url, o, resp) => {
+    const key = url === '/api/hub' ? 'hub' : (url.match(/^\/api\/data\/(.+)$/) || [])[1], method = o.method || 'GET';
+    if (!key) return undefined;
+    const name = `${method} ${key}`, gate = held.find(g => g.name === name && !g.open);
+    asking.set(name, (asking.get(name) || 0) + 1);
+    try {
+      if (gate && gate.fail) return await gate.fail(resp);
+      const got = await answer(key, method, o, resp);
+      if (gate) { gate.asked = true; await gate.opened; }
+      return got;
+    } finally { asking.set(name, asking.get(name) - 1); }
+  } }, opts.run));
+  store = R.store;
+  ready();
+  const status = R.dom.getSel('#save-status'), untrue = [];
+  let shown = status.textContent;
+  const busy = () => [...asking].filter(([name, n]) => n && /^GET hub$|^PUT (plan|plans|budgets\/periods)/.test(name)).map(([name]) => name);
+  Object.defineProperty(status, 'textContent', { configurable: true, get: () => shown, set(v) { shown = v; if (v === SAVED && busy().length) untrue.push(busy()); } });
+  const sockets = [];
+  R.ctx.WebSocket = class { constructor() { sockets.push(this); } };
+  return Object.assign(R, {
+    puts, untrue, said: () => shown, html: sel => String(R.dom.getSel(sel).innerHTML),
+    hold(name) { const g = { name, open: false, asked: false }; g.opened = new Promise(r => { g.release = async () => { g.open = true; r(); await R.settle(); }; }); held.push(g); return g; },
+    failNext(name, fail) { const g = { name, open: false, fail: resp => { g.open = true; return fail(resp); } }; held.push(g); return g; },
+    async until(ok) { for (let i = 0; i < 400 && !ok(); i++) await new Promise(r => setTimeout(r, 2)); assert.ok(ok(), `never happened: ${ok}`); },
+    live: keys => sockets[sockets.length - 1].onmessage({ data: JSON.stringify({ t: 'data', keys }) }),
+    stored: async key => { const d = await store.getDoc(key); return d && JSON.parse(d.text); },
+    async savedElsewhere(key, change) { const doc = await this.stored(key); change(doc.plan); doc.savedAt = '2026-11-19T11:00:00.000Z'; await store.putDoc(key, JSON.stringify(doc), {}); },
+  });
+}
+const errors = R => R.log.filter(l => l.consoleError).map(l => l.consoleError);
+const down = resp => resp(500, 'Pepper hit an error: D1_ERROR', 'text/plain');
+
+async function dashboard(docs) {
+  const R = await open({ docs, run: { page: 'app/decision.html', pathname: `/d/${OFFER}/` } });
+  await R.settle();
+  R.change = async value => { R.dom.fire('change', { type: 'number', value: String(value), dataset: { path: 'options.northwind.equity.priceGrowth', kind: 'num' }, closest: () => null }); };
+  R.addItem = () => R.dom.fire('click', { closest: sel => (sel === '[data-act]' ? { dataset: { act: 'add-event' } } : null) });
+  R.items = () => (R.html('#panel-inputs').match(/>New item<\/textarea>/g) || []).length;
+  R.storedItems = async () => (await R.stored('plans/events')).plan.events.filter(e => e.label === 'New item').length;
+  R.growth = async () => ((((await R.stored(`plan/${OFFER}`)).plan.options || {}).northwind || {}).equity || {}).priceGrowth;
+  return R;
+}
+for (const [when, first] of [['before', true], ['after', false]]) {
+  test(`an item added while a live reload is under way stays when the reload lands ${when} its saves`, async () => {
+    const R = await dashboard(), gate = R.hold('GET hub');
+    R.live(['budgets/daily']);
+    await R.until(() => gate.asked);
+    assert.notStrictEqual(R.said(), SAVED, 'it’s still loading');
+    R.addItem();
+    if (!first) { await R.settle(); assert.notStrictEqual(R.said(), SAVED, 'saved, but still loading'); }
+    await gate.release();
+    assert.deepStrictEqual([R.items(), await R.storedItems()], [1, 1]);
+    assert.deepStrictEqual([R.said(), R.untrue, R.puts.filter(p => p.status !== 200), errors(R)], [SAVED, [], [], []]);
+    await R.change(9);
+    await R.settle();
+    assert.deepStrictEqual([await R.growth(), R.items(), await R.storedItems()], [9, 1, 1]);
+  });
+}
+
+test('what changed elsewhere while a change here was unsaved shows once it’s saved', async () => {
+  const R = await dashboard();
+  R.addItem();
+  await R.savedElsewhere('budgets/periods', plan => { plan.periods = plan.periods.slice(0, 1); });
+  const before = R.html('#hero');
+  R.live(['budgets/periods', 'budgets/daily']);
+  const read = R.hold('GET hub');
+  await R.until(() => read.asked);
+  await read.release();
+  assert.notStrictEqual(R.html('#hero'), before);
+  assert.deepStrictEqual([R.items(), R.said()], [1, SAVED]);
+});
+
+test('a big expense changed elsewhere first: this edit’s conflict stops the plan save and stays on screen', async () => {
+  const R = await dashboard();
+  await R.savedElsewhere('plans/events', plan => { plan.events[0].amount = -1130; });
+  const theirs = await R.stored('plans/events'), was = await R.stored(`plan/${OFFER}`);
+  R.addItem();
+  await R.settle();
+  assert.match(R.said(), /^Changed elsewhere/);
+  assert.strictEqual(R.dom.getSel('#save-status').dataset.s, 'conflict');
+  await R.change(9);
+  await R.settle();
+  assert.match(R.said(), /^Changed elsewhere/, 'and a later change doesn’t cover it');
+  assert.deepStrictEqual(await R.stored('plans/events'), theirs);
+  assert.deepStrictEqual(await R.stored(`plan/${OFFER}`), was, 'the plan wasn’t saved without the item');
+  assert.strictEqual(R.items(), 1, 'the item is still on the page');
+});
+
+test('the plan save waits for a slow big-expense save, and a second item made meanwhile isn’t a conflict', async () => {
+  const R = await dashboard(), gate = R.hold('PUT plans/events');
+  R.addItem();
+  await R.until(() => gate.asked);
+  R.addItem();
+  await R.settle();
+  assert.strictEqual(R.said(), 'Saving…');
+  assert.deepStrictEqual(R.puts.map(p => p.key), ['plans/events'], 'nothing else goes until it’s answered');
+  await gate.release();
+  await R.settle();
+  assert.deepStrictEqual([R.items(), await R.storedItems(), R.said(), R.untrue, R.puts.filter(p => p.status !== 200)], [2, 2, SAVED, [], []]);
+});
+
+test('an item that couldn’t be saved is never “All changes saved”, and goes with the next change', async () => {
+  const R = await dashboard();
+  R.failNext('PUT plans/events', down);
+  R.addItem();
+  await R.settle();
+  assert.strictEqual(await R.storedItems(), 0);
+  assert.match(R.said(), /^Couldn’t save/);
+  await R.change(9);
+  await R.settle();
+  assert.deepStrictEqual([await R.storedItems(), await R.growth(), R.said()], [1, 9, SAVED]);
+});
+
+test('a change made while the last one is still being sent isn’t “All changes saved” until it’s written too', async () => {
+  const R = await dashboard(), gate = R.hold(`PUT plan/${OFFER}`), second = R.hold(`PUT plan/${OFFER}`);
+  await R.change(9);
+  await R.until(() => gate.asked);
+  await R.change(11);
+  gate.open = true;
+  await gate.release();
+  await R.until(() => second.asked);
+  assert.strictEqual(R.said(), 'Saving…');
+  await second.release();
+  assert.deepStrictEqual([await R.growth(), R.said(), R.untrue], [11, SAVED, []]);
+});
+
+test('a dashboard whose live reload fails says it isn’t up to date, and keeps its numbers', async () => {
+  const R = await dashboard(), before = R.html('#hero');
+  R.failNext('GET hub', down);
+  R.live(['budgets/daily']);
+  await R.settle();
+  assert.strictEqual(R.said(), 'Couldn’t load the latest');
+  assert.strictEqual(R.html('#hero'), before);
+  R.live(['budgets/daily']);
+  await R.settle();
+  assert.strictEqual(R.said(), SAVED);
+});
+
+async function hub(hash, docs) {
+  const R = await open({ docs });
+  R.ctx.location.hash = hash;
+  let ctx = null;
+  for (const page of Object.values(R.ctx.Pages)) { const draw = page.render; if (draw) page.render = (el, c) => { ctx = c; return draw(el, c); }; }
+  await R.boot();
+  R.page = () => ctx;
+  R.puts.length = 0;
+  return R;
+}
+const cushionOf = async R => ((await R.stored(`plan/${FLOW}`)).plan.settings || {}).cushion;
+const period = R => R.ctx.BudgetPage.current(R.H.S.periods.plan.periods, DAY);
+const EDITS = {
+  'a cash-flow simulation': { hash: `#sim/${FLOW}`, key: `plan/${FLOW}`, change: (R, v) => R.ctx.FlowPage.change('settings.cushion', v), stored: cushionOf, shown: R => R.page().flowCtx(FLOW).plan.settings.cushion },
+  'the budget': { hash: '#budget', key: 'budgets/periods', change: (R, v) => R.ctx.BudgetPage.edit(R.page().budgetCtx(), E => E.field(period(R), 'cashGoal', v)),
+    stored: async R => (await R.stored('budgets/periods')).plan.periods.find(p => p.id === period(R).id).cashGoal, shown: R => period(R).cashGoal },
+};
+for (const [what, E] of Object.entries(EDITS)) {
+  for (const [when, first] of [['before', true], ['after', false]]) {
+    test(`a change to ${what} made while a live reload is under way is saved and stays on the page when the reload lands ${when} its save`, async () => {
+      const R = await hub(E.hash), gate = R.hold('GET hub');
+      R.live(['budgets/daily']);
+      await R.until(() => gate.asked);
+      assert.strictEqual(R.said(), 'Loading…');
+      E.change(R, 950);
+      assert.strictEqual(R.said(), 'Saving…');
+      if (!first) { await R.settle(); assert.strictEqual(await E.stored(R), 950); assert.strictEqual(R.said(), 'Loading…', 'saved, but still loading'); }
+      await gate.release();
+      assert.deepStrictEqual([await E.stored(R), E.shown(R), R.said()], [950, 950, SAVED]);
+      E.change(R, 610);
+      await R.settle();
+      assert.deepStrictEqual([await E.stored(R), E.shown(R), R.said()], [610, 610, SAVED], 'and the next change isn’t a conflict');
+      assert.deepStrictEqual([R.untrue, R.puts.filter(p => p.status !== 200), errors(R)], [[], [], []]);
+    });
+  }
+
+  test(`the hub isn’t “All changes saved” while a second change to ${what} waits, or once one couldn’t be saved`, async () => {
+    const R = await hub(E.hash), gate = R.hold(`PUT ${E.key}`);
+    E.change(R, 950);
+    await R.until(() => gate.asked);
+    const second = R.hold(`PUT ${E.key}`), says = [], wait = R.ctx.setTimeout, SAVE_WAITS = [600, 700];
+    R.ctx.setTimeout = (f, ms) => (SAVE_WAITS.includes(ms) ? says.push(f) : wait(f, ms));
+    E.change(R, 610);
+    await gate.release();
+    assert.strictEqual(await E.stored(R), 950);
+    assert.strictEqual(R.said(), 'Saving…', 'the first is written, the second isn’t');
+    says.pop()();
+    await R.until(() => second.asked);
+    await second.release();
+    assert.deepStrictEqual([await E.stored(R), R.said(), R.untrue], [610, SAVED, []]);
+    R.failNext(`PUT ${E.key}`, down);
+    E.change(R, 480);
+    says.pop()();
+    await R.settle();
+    assert.match(R.said(), /^Couldn’t save/);
+    await R.page().put('profile/assumptions', await R.stored('profile/assumptions'));
+    R.page().setStatus('saved');
+    assert.match(R.said(), /^Couldn’t save/, 'another save doesn’t cover it');
+    E.change(R, 390);
+    says.pop()();
+    await R.settle();
+    assert.deepStrictEqual([await E.stored(R), R.said()], [390, SAVED]);
+  });
+}
+
+const csv = name => fs.readFileSync(path.join(root, 'tests', 'fixtures', 'fidelity', name), 'utf8');
+for (const [how, tell] of [['and the page has it', true], ['and the page hasn’t heard', false]]) {
+  test(`a Fidelity import keeps one saved from another device while its preview was open, ${how}`, async () => {
+    let ledger;
+    const onto = (plan, name) => Fidelity.merge(plan, [Fidelity.parse(csv(name))], ledger, `${DAY}T12:00:00Z`).plan;
+    const R = await hub('#investments', docs => { ledger = docs['profile/accounts'].accounts; docs['profile/fidelity'] = { savedAt: EARLIER, plan: onto(null, 'q1.csv') }; });
+    const button = { dataset: {}, addEventListener(t, f) { this.click = f; } }, actions = { innerHTML: '', querySelectorAll: sel => (sel === '[data-iv-import]' ? [button] : []) };
+    R.ctx.Pages.investments.render(R.dom.getSel('#view'), Object.create(R.page(), { actions: { value: actions } }));
+    button.click();
+    const input = R.dom.getSel('#iv-file');
+    input.files = [{ name: 'positions.csv', text: async () => csv('positions.csv') }];
+    input.emit('change');
+    await R.settle();
+    await R.savedElsewhere('profile/fidelity', plan => Object.assign(plan, onto(plan, 'april.csv')));
+    const theirs = await R.stored('profile/fidelity');
+    if (tell) { R.live(['profile/fidelity']); await R.settle(); assert.strictEqual(R.H.S.fidelityDoc.savedAt, theirs.savedAt); }
+    const save = R.dom.getSel('[data-iv-save]');
+    save.emit('click', { currentTarget: save });
+    await R.settle();
+    const now = (await R.stored('profile/fidelity')).plan;
+    assert.deepStrictEqual(now.files.map(f => f.kind), ['activity', 'activity', 'positions'], 'both imports are there');
+    assert.deepStrictEqual([now.activity.rows.length, now.activity.through], [theirs.plan.activity.rows.length, theirs.plan.activity.through]);
+    assert.ok(now.positions.rows.length);
+    assert.strictEqual(R.said(), SAVED);
+  });
+}

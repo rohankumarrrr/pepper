@@ -51,12 +51,13 @@ function parseCSV(txt) {
 class FileStore {
   constructor(root, fsImpl) { this.root = root; this.fs = fsImpl || require('fs'); }
   abs(rel) { return path.join(this.root, rel); }
-  writeAtomic(rel, text) {
-    const file = this.abs(rel);
+  writeAside(rel, text) {
+    const file = this.abs(rel), aside = file + '.tmp';
     this.fs.mkdirSync(path.dirname(file), { recursive: true });
-    this.fs.writeFileSync(file + '.tmp', text);
-    this.fs.renameSync(file + '.tmp', file);
+    this.fs.writeFileSync(aside, text);
+    return () => this.fs.renameSync(aside, file);
   }
+  writeAtomic(rel, text) { this.writeAside(rel, text)(); }
   async decisionExists(id) {
     if (!ID.test(id)) return false;
     const dir = this.abs(`decisions/${id}`);
@@ -74,8 +75,8 @@ class FileStore {
     if ((m = key.match(/^taxes\/(\d{4})\/(inputs|estimate)$/))) return `taxes/${m[1]}/${m[2]}.json`;
     return null;
   }
-  async getDoc(key) {
-    const rel = this.fileOf(key);
+  async getDoc(key) { return this.docAt(this.fileOf(key)); }
+  docAt(rel) {
     if (!rel || !this.fs.existsSync(this.abs(rel))) return null;
     const text = this.fs.readFileSync(this.abs(rel), 'utf8');
     let savedAt = null;
@@ -85,11 +86,22 @@ class FileStore {
   async putDoc(key, text, o) {
     const rel = this.fileOf(key);
     if (!rel) throw new Error(`No file for ${key}`);
-    if (o && o.guard && o.ifMatch) {
-      const cur = await this.getDoc(key);
-      if (cur && cur.savedAt && cur.savedAt !== o.ifMatch) return { conflict: cur.savedAt };
-    }
+    const cur = o && o.guard ? this.docAt(rel) : null;
+    if (cur && cur.savedAt && cur.savedAt !== o.ifMatch) return { conflict: cur.savedAt };
     this.writeAtomic(rel, text);
+    return { ok: true };
+  }
+  async saveDocsTogether(rows) {
+    const files = rows.map(r => Object.assign({ rel: this.fileOf(r.key) }, r)), textOf = rel => (this.fs.existsSync(this.abs(rel)) ? this.fs.readFileSync(this.abs(rel), 'utf8') : null);
+    for (const f of files) if (!f.rel) throw new Error(`No file for ${f.key}`);
+    if (files.some(f => textOf(f.rel) !== f.was)) return { conflict: true };
+    try { for (const put of files.map(f => this.writeAside(f.rel, f.text))) put(); } catch (e) {
+      for (const f of files) {
+        this.fs.rmSync(`${this.abs(f.rel)}.tmp`, { force: true });
+        if (textOf(f.rel) !== f.was) { if (f.was === null) this.fs.rmSync(this.abs(f.rel), { force: true }); else this.writeAtomic(f.rel, f.was); }
+      }
+      throw e;
+    }
     return { ok: true };
   }
   async deleteDoc(key) { const rel = this.fileOf(key); if (rel) this.fs.rmSync(this.abs(rel), { force: true }); }

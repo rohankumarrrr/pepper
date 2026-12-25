@@ -10,7 +10,7 @@ const TOAST_MS = 10000;
 const VIEWS = [['board', 'Board'], ['list', 'List'], ['days', 'Days']];
 const DV = '<svg class="i16 dv" viewBox="0 0 16 16" aria-hidden="true"><path d="m4.5 6.5 3.5 3.5 3.5-3.5"/></svg>';
 const CLOSE = '<svg class="i16" viewBox="0 0 16 16" aria-hidden="true"><path d="m4 4 8 8M12 4l-8 8"/></svg>';
-const ST = { docs: new Map(), base: new Map(), missing: new Set(), dirty: new Set(), timers: new Map(), kind: 'all', view: kept('pepper-plans-view') || 'board',
+const ST = { docs: new Map(), base: new Map(), missing: new Set(), dirty: new Set(), savers: new Map(), kind: 'all', view: kept('pepper-plans-view') || 'board',
   sel: {}, edit: {}, found: {}, folds: {}, buying: null, ask: null, choosing: null, stale: false, notes: false, details: false, newKind: 'trip', sheet: null };
 let CTX = null, EL = null;
 
@@ -73,17 +73,18 @@ function envelopeNext(E) {
 
 function save(id) {
   ST.dirty.add(id);
-  CTX.setStatus('saving');
-  clearTimeout(ST.timers.get(id));
-  ST.timers.set(id, setTimeout(async () => {
+  CTX.changed('expenses/' + id);
+  if (!ST.savers.has(id)) ST.savers.set(id, window.Kit.saver(700));
+  ST.savers.get(id)(async () => {
     const C = CTX;
     let merged = false;
     try {
       for (let attempt = 0; ; attempt++) {
-        const D = ST.docs.get(id), base = D.savedAt, doc = { savedAt: new Date().toISOString(), plan: D.plan };
+        const D = ST.docs.get(id), base = D.savedAt, doc = { savedAt: new Date().toISOString(), plan: copy(D.plan) };
         try {
           await C.put('expenses/' + id, doc, base ? { 'if-match': base } : {});
-          D.savedAt = doc.savedAt; ST.base.set(id, copy(D)); ST.dirty.delete(id);
+          D.savedAt = doc.savedAt; ST.base.set(id, doc);
+          if (JSON.stringify(D.plan) === JSON.stringify(doc.plan)) ST.dirty.delete(id);
           break;
         } catch (e) {
           if (e.code !== 'conflict' || attempt >= 2) throw e;
@@ -96,7 +97,7 @@ function save(id) {
       await C.plannedCtx().afterSave(id);
       if (merged || !C.arg) paint();
     } catch (e) { C.setStatus(e.code === 'conflict' ? 'conflict' : 'error'); }
-  }, 700));
+  });
 }
 const totalWords = (E, from, to) => `${esc(E.name)} ${Math.abs(to - from) < 0.5 ? `stays at <b class="num">${U.money(to, 0)}</b>` : `goes from <span class="num">${U.money(from, 0)}</span> to <b class="num">${U.money(to, 0)}</b>`}`;
 let TOAST = null;

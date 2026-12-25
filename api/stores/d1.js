@@ -1,5 +1,6 @@
 'use strict';
 const { stamp } = require('../clock.js');
+const { bound, stillAsRead, saveIfAsRead } = require('./together.js');
 
 const SCHEMA = [
   `CREATE TABLE IF NOT EXISTS docs (key TEXT PRIMARY KEY, body TEXT NOT NULL, saved_at TEXT, updated_at TEXT NOT NULL)`,
@@ -61,19 +62,22 @@ class D1Store {
     try { savedAt = JSON.parse(text).savedAt || null; } catch (e) {  }
     const now = stamp();
     const keep = this.db.prepare('INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key = ?1').bind(key);
-    if (o.guard && o.ifMatch) {
-      const keepIf = this.db.prepare('INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key = ?1 AND (saved_at = ?2 OR saved_at IS NULL)').bind(key, o.ifMatch);
-      const r = await this.db.batch([keepIf, this.db.prepare('UPDATE docs SET body = ?2, saved_at = ?3, updated_at = ?4 WHERE key = ?1 AND (saved_at = ?5 OR saved_at IS NULL)').bind(key, text, savedAt, now, o.ifMatch)]);
-      if (!(r[1].meta && r[1].meta.changes)) {
-        const cur = await this.getDoc(key);
-        if (cur) return { conflict: cur.savedAt };
-        await this.db.prepare('INSERT INTO docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4)').bind(key, text, savedAt, now).run();
-      }
+    if (o.guard) {
+      const named = o.ifMatch || null;
+      const keepIf = this.db.prepare('INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key = ?1 AND (saved_at = ?2 OR saved_at IS NULL)').bind(key, named);
+      const r = await this.db.batch([keepIf, this.db.prepare('INSERT INTO docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at WHERE docs.saved_at = ?5 OR docs.saved_at IS NULL').bind(key, text, savedAt, now, named)]);
+      if (!r[1].meta.changes) return { conflict: ((await this.getDoc(key)) || { savedAt: null }).savedAt };
     } else {
       await this.db.batch([keep, this.db.prepare('INSERT INTO docs (key, body, saved_at, updated_at) VALUES (?1, ?2, ?3, ?4) ON CONFLICT(key) DO UPDATE SET body = excluded.body, saved_at = excluded.saved_at, updated_at = excluded.updated_at').bind(key, text, savedAt, now)]);
     }
     await this.db.prepare(`DELETE FROM revisions WHERE key = ?1 AND updated_at NOT IN (SELECT updated_at FROM revisions WHERE key = ?1 ORDER BY updated_at DESC LIMIT ${KEEP_REVISIONS})`).bind(key).run();
     return { ok: true };
+  }
+  async saveDocsTogether(rows) {
+    const keep = bound(this.db, bind => `INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key IN (${rows.map(r => bind(r.key)).join(', ')}) AND ${stillAsRead('docs', rows, bind)}`);
+    const trim = rows.map(r => this.db.prepare(`DELETE FROM revisions WHERE key = ?1 AND updated_at NOT IN (SELECT updated_at FROM revisions WHERE key = ?1 ORDER BY updated_at DESC LIMIT ${KEEP_REVISIONS})`).bind(r.key));
+    const saved = (await this.db.batch([keep, saveIfAsRead(this.db, 'docs', rows, stamp())].concat(trim)))[1];
+    return saved.meta && saved.meta.changes ? { ok: true } : { conflict: true };
   }
   async deleteDoc(key) {
     await this.db.batch([this.db.prepare('INSERT OR REPLACE INTO revisions (key, updated_at, body) SELECT key, updated_at, body FROM docs WHERE key = ?1').bind(key), this.db.prepare('DELETE FROM docs WHERE key = ?1').bind(key)]);
