@@ -126,4 +126,4 @@ function waiting(S, now) {
 }
 const sameConnections = d => JSON.stringify(Object.assign({}, d, { at: null, connections: ((d && d.connections) || []).map(c => Object.assign({}, c, { checkedAt: null })) }));
 
-module.exports = { seal, unseal, tokens, readable, dropToken, itemsOf, anyBank, oneAtATime, settled, linkToken, linkNew, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };
+module.exports = { NOT_OFFERED, seal, unseal, tokens, readable, dropToken, itemsOf, anyBank, oneAtATime, settled, linkToken, linkNew, linked, askBank, connectionsDoc, sameConnections, signsIn, waiting };

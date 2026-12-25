@@ -281,6 +281,20 @@ function monthsOfFreedom(I) {
 
 function fmt(v) { return (v < 0 ? '−$' : '$') + Math.abs(v).toLocaleString('en-US', { maximumFractionDigits: Math.abs(v) % 1 ? 2 : 0, minimumFractionDigits: Math.abs(v) % 1 ? 2 : 0 }); }
 
-const api = { todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
+const OLD_AFTER_MS = 2 * 3600e3;
+function figuresAge(pulls, { now, timeZone, importedAt }) {
+  if (!pulls) return null;
+  const since = pulls.goodAt || (pulls.message ? importedAt : null) || null;
+  if (!since) return null;
+  const zone = timeZone ? { timeZone, timeZoneName: 'short' } : {};
+  const at = iso => new Date(iso).toLocaleString('en-US', Object.assign({ month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }, zone)).replace(/\u202f/g, ' ');
+  const old = now - Date.parse(since) >= OLD_AFTER_MS, failing = !!pulls.message;
+  const why = failing ? 'Pepper has tried to refresh them since then and couldn’t.' : old ? 'Pepper hasn’t read your banks since then.' : null;
+  const lastTry = failing ? `The last try${pulls.triedAt ? `, ${at(pulls.triedAt)}` : ''}: ${pulls.message.replace(/\.?$/, '.')}` : null;
+  const day = new Date(since).toLocaleDateString('en-CA', timeZone ? { timeZone } : {});
+  return { since, day, old, failing, title: `Pepper’s figures are from ${at(since)}`, why, detail: [why, lastTry].filter(Boolean).join(' ') || null };
+}
+
+const api = { figuresAge, todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
 if (node) module.exports = api; else root.Overview = api;
 })(typeof window !== 'undefined' ? window : globalThis);

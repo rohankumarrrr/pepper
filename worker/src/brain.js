@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers';
 import D1 from '../../api/stores/d1.js';
+import API from '../../api/handlers.js';
 import BR from '../../api/brain.js';
 import MCP from '../../api/mcp.js';
 import WritesLib from '../../api/writes.js';
@@ -61,17 +62,22 @@ export class Brain extends DurableObject {
       const r = await BR.pull({ store, plaid: this.plaid(), logoDev: this.env.LOGO_DEV_KEY || null, timeZone: this.env.TIME_ZONE, source, force: !!force });
       await this.ctx.storage.put({ last: { ok: true, at, source, unchanged: r.unchanged, through: r.summary.through }, okAt: at });
       if (r.changed.length) this.tell({ t: 'data', keys: r.changed });
-      this.tell({ t: 'pull', state: r.unchanged ? 'unchanged' : 'done', source, checkedAt: Date.now(), through: r.summary.through });
-      return { ok: true, unchanged: r.unchanged, summary: banks ? Object.assign({}, r.summary, { banks }) : r.summary };
+      this.tell({ t: 'pull', state: r.unchanged ? 'unchanged' : 'done', source, pulls: r.pulls, through: r.summary.through });
+      return { ok: true, unchanged: r.unchanged, pulls: r.pulls, summary: banks ? Object.assign({}, r.summary, { banks }) : r.summary };
     } catch (e) {
       const message = `${e.message}${e.code && !/^(not_set_up|locked|unreadable)$/.test(e.code) ? ` (${e.code})` : ''}`;
       await this.ctx.storage.put('last', { ok: false, at, source, code: e.code || 'failed', message });
       this.readiness = null;
+      let pulls;
       if (e.code !== 'not_set_up') {
-        try { await store.setLastPull({ state: 'error', checked_at: at, result: JSON.stringify({ ok: false, source, code: e.code || 'failed', message, at }) }); } catch (err) {  }
-        this.tell({ t: 'pull', state: 'error', source, checkedAt: Date.now(), message });
+        try {
+          const failed = API.pullDone(await store.lastPull(), { ok: false, source, code: e.code || 'failed', message }, at);
+          await store.setLastPull(failed);
+          pulls = API.pullsOf(failed);
+        } catch (err) {  }
+        this.tell({ t: 'pull', state: 'error', source, pulls, message });
       }
-      return { ok: false, code: e.code || 'failed', message };
+      return { ok: false, code: e.code || 'failed', message, pulls };
     }
   }
   async alarm() {
@@ -158,7 +164,7 @@ export class Brain extends DurableObject {
       timeZone: env.TIME_ZONE, write: !!who.write, who: who.who, writes: new WritesLib.Writes(env.DB),
       tell: keys => this.tell({ t: 'data', keys }),
       queuePull: () => { this.ctx.waitUntil(this.pull('manual')); },
-      lastPullAt: async () => (await store.lastPull()).checked_at || null,
+      pulls: async () => BR.pullsNow(store, (await this.status()).needs),
       refresh: async () => {
         const r = await this.pull('mcp');
         if (!r.ok) throw Object.assign(new Error(r.message), { tool: true });

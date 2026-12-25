@@ -126,6 +126,8 @@ p { margin: 0; }
 .top .when { font-size: 14px; color: var(--ink-2); }
 .top .grow { flex: 1; }
 .top-acts { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.update-bar { flex: none; display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin: 12px var(--gutter); padding: 10px 12px 10px 16px; border-radius: 12px; background: var(--raised); color: var(--ink); font-size: 14px; line-height: 20px; }
+.update-bar > span { flex: 1 1 220px; min-width: 0; }
 .body { padding: 12px var(--gutter) 40px; display: flex; flex-direction: column; gap: var(--gap); min-width: 0; }
 .grid { display: grid; gap: var(--gap); min-width: 0; }
 .g2 { grid-template-columns: minmax(0, 2fr) minmax(0, 1fr); }

@@ -5,7 +5,8 @@
 .amt.l { text-align: left; color: var(--ink-hi); }
 .sfoot:has(#save-status:is([data-sync="failed"], [data-sync="behind"])) .dot, .sfoot:has(#save-status[data-s="error"]) .dot, .sfoot:has(#save-status[data-s="conflict"]) .dot { background: var(--bad); }
 .sfoot:has(#save-status[data-sync="offline"]) .dot { background: var(--ink-3); }
-.sfoot:has(#save-status[data-s="loading"]) .dot, .sfoot:has(#save-status[data-s="saving"]) .dot { background: var(--info); animation: pulse 1.2s var(--ease) infinite; }
+.sfoot:has(#save-status[data-sync="unknown"]) .dot { background: var(--warn); }
+.sfoot:has(#save-status[data-sync="asking"]) .dot, .sfoot:has(#save-status[data-s="loading"]) .dot, .sfoot:has(#save-status[data-s="saving"]) .dot { background: var(--info); animation: pulse 1.2s var(--ease) infinite; }
 
 .home-today .today-top { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 24px; }
 .home-today .today-hero { flex: 1 1 260px; min-width: 0; }

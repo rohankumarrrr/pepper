@@ -246,8 +246,8 @@ function statusLine(ctx) {
   const bad = conns.some(c => c.state === 'login' || c.state === 'error') || (cov.connections || []).some(c => c.needsAttention);
   const bits = [conns.length ? `${conns.length} connection${conns.length === 1 ? '' : 's'}` : 'No banks connected'];
   if (cov.transactionsThrough) bits.push(`transactions through ${U.dateLabel(cov.transactionsThrough)}`);
-  if (li.importedAt) bits.push(`refreshed ${U.timeLabel(li.importedAt)}`);
-  return `<div class="ac-status"><span class="dot${bad ? ' bad' : conns.length ? '' : ' off'}"></span><span class="sub grow">${bad ? 'A bank needs you · ' : ''}${esc(bits.join(' · '))}</span><button type="button" class="link" data-ac-conns>Connections</button></div>`;
+  const refreshed = ctx.refreshed();
+  return `<div class="ac-status"><span class="dot${bad ? ' bad' : conns.length ? '' : ' off'}"></span><span class="sub grow">${bad ? 'A bank needs you · ' : ''}${esc(bits.join(' · '))}${refreshed ? ` · refreshed ${refreshed}` : ''}</span><button type="button" class="link" data-ac-conns>Connections</button></div>`;
 }
 const THROUGH = { simplefin: ' · through SimpleFIN' };
 function connectionsHTML(ctx, compact) {

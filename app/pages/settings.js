@@ -22,9 +22,10 @@ function about(me) {
 function sources(ctx) {
   const S = ctx.S, li = S.lastImport, conns = ((S.connections || {}).connections || []).length, notes = (li && li.notes) || [];
   const through = li && ((li.coverage && li.coverage.transactionsThrough) || li.asOf);
-  const sync = S.pulling ? 'Checking now…' : S.pullError ? `Last check failed: ${S.pullError}` : S.checkedAt ? `Checked ${when(new Date(S.checkedAt).toISOString())}` : 'Asks your banks for anything new';
+  const age = ctx.figures();
+  const sync = S.pulling ? 'Checking now…' : age && age.detail ? `${age.title}. ${age.detail}` : S.pullError ? `Last check failed: ${S.pullError}` : S.checkedAt ? `Checked ${when(new Date(S.checkedAt).toISOString())}` : 'Asks your banks for anything new';
   const rows = [
-    U.row({ lead: lead('bank'), href: conns ? '#accounts/connections' : '#setup/connect', name: 'Your banks', sub: li && through ? `Transactions through ${U.dateLabel(through)}` : conns ? `${conns} connected` : 'None connected yet', tail: li && li.importedAt ? val(when(li.importedAt), li.source === 'app' ? 'refreshed in Pepper' : 'refreshed') : '' }),
+    U.row({ lead: lead('bank'), href: conns ? '#accounts/connections' : '#setup/connect', name: 'Your banks', sub: li && through ? `Transactions through ${U.dateLabel(through)}` : conns ? `${conns} connected` : 'None connected yet', tail: li && li.importedAt ? val(ctx.refreshed(), li.source === 'app' ? 'refreshed in Pepper' : 'refreshed') : '' }),
     U.row({ lead: lead('refresh'), name: 'Check for new data', sub: esc(sync), tail: '<button type="button" class="btn sm" data-refresh>Refresh</button>' }),
     U.row({ href: '#taxes', lead: lead('tag'), name: 'Tax years', amt: esc((S.taxYears || []).join(', ') || 'None') }),
     U.row({ href: '#simulations', lead: lead('spark'), name: 'Simulations', amt: String((S.decisions || []).length) }),

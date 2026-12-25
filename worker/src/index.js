@@ -3,6 +3,7 @@ import { Brain } from './brain.js';
 import { identify } from './auth.js';
 import { unfurl } from './unfurl.js';
 import API from '../../api/handlers.js';
+import BR from '../../api/brain.js';
 import D1 from '../../api/stores/d1.js';
 import MCP from '../../api/mcp.js';
 import OAuthLib from '../../api/oauth.js';
@@ -43,25 +44,24 @@ async function body(request) {
 const sameOrigin = (request, url) => { const o = request.headers.get('Origin'); return !o || o === url.origin; };
 
 const lastImport = async store => { const d = await store.getDoc('imports/banks'); if (!d) return null; const l = JSON.parse(d.text); return { importedAt: l.importedAt, asOf: l.asOf, through: l.coverage && l.coverage.transactionsThrough }; };
-const checkedAt = async store => { const p = await store.lastPull(); return p.checked_at ? Date.parse(p.checked_at) : null; };
+const headerSafe = o => JSON.stringify(o).replace(/[\u007f-\uffff]/g, c => '\\u' + c.charCodeAt(0).toString(16).padStart(4, '0'));
 
 async function refresh(request, env, ctx, store) {
-  const b = brain(env), st = await b.status();
-  if (request.method === 'GET') return json({ ready: st.ready, needs: st.needs, running: st.running, last: await lastImport(store), checkedAt: await checkedAt(store), failed: st.last && !st.last.ok ? st.last.message : null });
+  const b = brain(env), st = await b.status(), pulls = await BR.pullsNow(store, st.needs);
+  if (request.method === 'GET') return json({ ready: st.ready, needs: st.needs, running: st.running, last: await lastImport(store), pulls, failed: st.last && !st.last.ok ? st.last.message : null });
   if (request.method !== 'POST') return plain('Method not allowed', 405);
   if (!/application\/json/.test(request.headers.get('content-type') || '')) return plain('Forbidden', 403);
   let o = {};
   try { o = JSON.parse((await body(request)) || '{}') || {}; } catch (e) {  }
-  if (!st.ready) return o.auto ? json({ skipped: true, needs: st.needs }) : json({ error: 'not_set_up', needs: st.needs, message: `Pepper still needs ${st.missing[0]}` }, 409);
+  if (!st.ready) return o.auto ? json({ skipped: true, needs: st.needs, pulls }) : json({ error: 'not_set_up', needs: st.needs, pulls, message: `Pepper still needs ${st.missing[0]}` }, 409);
   if (o.auto) {
-    if (st.running) return json({ running: true }, 202);
-    const checked = await checkedAt(store);
-    if (Date.now() - (checked || 0) < STALE_MS) return json({ skipped: true, checkedAt: checked });
+    if (st.running) return json({ running: true, pulls }, 202);
+    if (Date.now() - (Date.parse(pulls.triedAt) || 0) < STALE_MS) return json({ skipped: true, pulls });
     ctx.waitUntil(b.pull('focus'));
-    return json({ started: true }, 202);
+    return json({ started: true, pulls }, 202);
   }
   const r = await b.pull('manual');
-  return r.ok ? json(Object.assign({ ok: true, last: await lastImport(store) }, r.summary)) : json({ error: r.code || 'failed', message: r.message }, 500);
+  return r.ok ? json(Object.assign({ ok: true, last: await lastImport(store), pulls: r.pulls }, r.summary)) : json({ error: r.code || 'failed', message: r.message, pulls: r.pulls }, 500);
 }
 async function connections(request, env, url, what) {
   if (request.method !== 'POST') return plain('Method not allowed', 405);
@@ -262,8 +262,8 @@ export default {
       if (path === '/__live') {
         if (request.headers.get('Upgrade') !== 'websocket') return plain('Expected a WebSocket', 426);
         if (!sameOrigin(request, url)) return plain('Forbidden', 403);
-        const running = !demo && (await brain(env).status()).running;
-        const hello = JSON.stringify({ t: 'hello', checkedAt: await checkedAt(store), running, version: buildOf(env) });
+        const st = demo ? { running: false, needs: null } : await brain(env).status();
+        const hello = headerSafe({ t: 'hello', pulls: await BR.pullsNow(store, st.needs), running: st.running, version: buildOf(env) });
         return live(env, demo).fetch(new Request(request, { headers: Object.assign(Object.fromEntries(request.headers), { 'x-pepper-hello': hello, 'x-pepper-demo': demo ? '1' : '' }) }));
       }
       if (request.method !== 'GET' && request.method !== 'HEAD' && !sameOrigin(request, url)) return plain('Forbidden', 403);

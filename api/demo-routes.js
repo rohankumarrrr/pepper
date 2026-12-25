@@ -3,7 +3,6 @@ const API = require('./handlers.js');
 
 const json = (status, o) => ({ status, json: o, changed: [] });
 const text = (status, t) => ({ status, text: t, changed: [] });
-const CHECKED_AGO = 4 * 60e3;
 
 async function lastImport(store) {
   const d = await store.getDoc('imports/banks');
@@ -12,14 +11,15 @@ async function lastImport(store) {
   return { importedAt: l.importedAt, asOf: l.asOf, through: l.coverage && l.coverage.transactionsThrough };
 }
 async function refresh(store, req, tell) {
-  const last = await lastImport(store), checkedAt = Date.now() - CHECKED_AGO;
-  if (req.method === 'GET') return json(200, { ready: true, needs: null, running: false, last, checkedAt, failed: null });
+  const last = await lastImport(store), pulls = API.pullsOf(await store.lastPull());
+  if (req.method === 'GET') return json(200, { ready: true, needs: null, running: false, last, pulls, failed: null });
   if (req.method !== 'POST') return text(405, 'Method not allowed');
   let o = {};
   try { o = JSON.parse(req.body || '{}') || {}; } catch (e) { return text(400, 'Bad JSON'); }
-  if (o.auto) return json(200, { skipped: true, checkedAt });
-  tell({ t: 'pull', state: 'unchanged', source: 'manual', checkedAt: Date.now(), through: last && last.through });
-  return json(200, { ok: true, unchanged: true, last, through: last && last.through, notes: [] });
+  if (o.auto) return json(200, { skipped: true, pulls });
+  const now = new Date().toISOString(), read = { goodAt: now, triedAt: now, message: null };
+  tell({ t: 'pull', state: 'unchanged', source: 'manual', pulls: read, through: last && last.through });
+  return json(200, { ok: true, unchanged: true, last, pulls: read, through: last && last.through, notes: [] });
 }
 async function writes(store, req, rest, tell) {
   if (req.method === 'GET' && !rest) return json(200, await store.writes());

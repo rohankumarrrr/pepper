@@ -48,6 +48,8 @@ Open <http://127.0.0.1:8787>. **Get started** on Home walks you through the rest
 
 4. Restart `npm start`, then open **Get started** and choose **Connect your banks**. Do this on a computer, since some banks open their own sign-in window.
 
+Pepper then reads your banks every 30 minutes while it's running. When it couldn't read any of them for two hours, every page says how old the figures are, and Settings says why.
+
 Some large banks, such as Chase, need Plaid to approve your app's profile first. Plaid's dashboard says which ones and what's missing.
 
 To try it with Plaid's fake banks, set `PLAID_ENV=sandbox` with your Sandbox secret, and sign in to any bank as `user_good` with the password `pass_good`. Their made-up history stays in Pepper, so before you connect real banks, stop Pepper and delete `worker/.wrangler` to start clean.

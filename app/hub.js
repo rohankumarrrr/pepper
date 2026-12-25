@@ -277,25 +277,77 @@ function agoLabel(iso) {
   if (min < 24 * 60) return `${Math.round(min / 60)} hr ago`;
   return timeLabel(iso);
 }
+const HEARD_MS = 60000;
+let heardAt = null, unanswered = false, asking = 0, askedAt = Date.now();
+function heard() { heardAt = Date.now(); unanswered = false; }
+function figures() {
+  const age = window.Overview.figuresAge(S.pulls, { now: Date.now(), importedAt: S.lastImport && S.lastImport.importedAt });
+  if (!age || !age.old || S.figuresOld || Date.now() - heardAt < HEARD_MS) return age;
+  return Object.assign({}, age, { old: false, unsure: true, detail: age.failing ? age.detail : null });
+}
+const unsure = () => heardAt === null || !!(figures() || {}).unsure;
+async function askServer(how) {
+  const stop = new AbortController(), t = setTimeout(() => stop.abort(), ANSWER_MS);
+  asking++; askedAt = Date.now();
+  try {
+    const r = await fetch('/api/refresh', Object.assign({ cache: 'no-store', signal: stop.signal }, how)), o = await r.json();
+    if (!r.ok) throw new Error(`Pepper's last pull: ${r.status}`);
+    heard(); hearPulls(o.pulls); setNeeds(o.needs || null);
+  } catch (e) { unanswered = true; checkSignIn(); }
+  finally { clearTimeout(t); asking--; syncNote(); }
+}
+const autoPull = () => askServer({ method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' });
+function askAgain() {
+  if (asking || signedOut || !S.day || document.visibilityState === 'hidden' || !(S.figuresOld || unsure())) return;
+  if (Date.now() - Math.max(askedAt, heardAt || 0) >= (S.figuresOld ? ASK_EVERY_MS : HEARD_MS)) askServer({});
+}
+const refreshedAt = () => { const age = figures(); return age ? age.since : heardAt === null ? null : (S.lastImport && S.lastImport.importedAt) || null; };
+const pullTrouble = () => { const age = figures(); return S.figuresOld ? null : age && age.failing ? `${age.title}. ${age.detail}` : S.pullError; };
+function hearPulls(pulls, message) {
+  if (pulls && S.pulls && (pulls.triedAt || '') < (S.pulls.triedAt || '')) return;
+  if (pulls !== undefined) { S.pulls = pulls; S.checkedAt = pulls && pulls.goodAt ? Date.parse(pulls.goodAt) : null; }
+  S.pullError = pulls ? pulls.message : message || null;
+}
+function showOld(age) {
+  const said = age && age.old && !signedOut ? `${age.title}. ${age.why}` : null;
+  let bar = $('#old-bar');
+  S.figuresOld = !!said;
+  if (!said) { if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'old-bar'; bar.className = 'update-bar'; bar.setAttribute('role', 'status');
+    $('#main').prepend(bar);
+  }
+  if (bar.dataset.said === said) return;
+  bar.dataset.said = said;
+  bar.innerHTML = `<span>${esc(said)}</span><button type="button" class="btn sm pri" data-refresh>Refresh</button>`;
+}
 function syncNote() {
+  askAgain();
+  const age = figures(), old = age && age.old ? `${age.title}. ${age.detail} ` : '', doubt = !unsure() ? '' : unanswered ? 'unknown' : 'asking';
+  const unknown = doubt === 'unknown' ? 'Pepper couldn’t find out when it last read your banks, so these figures may be old. It keeps trying. ' : '';
+  showOld(age);
   const li = S.lastImport, checked = S.checkedAt && (!li || !li.importedAt || S.checkedAt > Date.parse(li.importedAt)) ? new Date(S.checkedAt).toISOString() : null;
-  const t = li && li.importedAt ? `Last new data ${timeLabel(li.importedAt)}${checked ? `; checked your banks ${timeLabel(checked)}` : ''}${li.coverage && li.coverage.transactionsThrough ? `; transactions through ${dateLabel(li.coverage.transactionsThrough)}` : ''}. Pepper checks when you open it and every 30 minutes, reading what Plaid last fetched from your banks; Refresh asks them for anything newer.` : S.needs ? 'No banks connected yet' : 'Not refreshed yet';
+  const never = S.needs ? 'No banks connected yet' : 'Not refreshed yet';
+  const t = li && li.importedAt ? `Last new data ${timeLabel(li.importedAt)}${checked ? `; checked your banks ${timeLabel(checked)}` : ''}${li.coverage && li.coverage.transactionsThrough ? `; transactions through ${dateLabel(li.coverage.transactionsThrough)}` : ''}. Pepper checks when you open it and every 30 minutes, reading what Plaid last fetched from your banks; Refresh asks them for anything newer.` : never;
   const behind = S.behind ? `Pepper couldn’t load its latest changes (${S.behind.replace(/\.$/, '')}). It keeps trying. ` : '';
-  $$('[data-refresh]').forEach(b => { b.title = behind + t; });
+  $$('[data-refresh]').forEach(b => { b.title = behind + old + unknown + t; });
   const st = $('#save-status'), n = $('#sync-note');
-  const sync = st && /^(ready|saved)$/.test(st.dataset.s) ? (behind ? 'behind' : S.pulling ? '' : S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
+  const sync = st && /^(ready|saved)$/.test(st.dataset.s) ? (behind || old ? 'behind' : doubt ? doubt : S.pulling ? '' : S.pullError ? 'failed' : S.needs ? 'offline' : '') : '';
   if (st) {
     if (sync) st.dataset.sync = sync; else delete st.dataset.sync;
-    const said = sync === 'behind' ? 'Not up to date' : sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
+    const said = sync === 'behind' ? 'Not up to date' : sync === 'asking' ? 'Checking…' : sync === 'unknown' ? 'Can’t check now' : sync === 'failed' ? 'Check failed' : sync === 'offline' ? 'No banks yet' : st.dataset.said || st.textContent;
     if (st.textContent !== said) st.textContent = said;
   }
+  const at = refreshedAt(), when = at ? agoLabel(at) : null;
+  $$('[data-refreshed]').forEach(e => { e.textContent = at ? timeLabel(at) : '…'; });
   if (!n) return;
-  const when = li && li.importedAt ? agoLabel(checked || li.importedAt) : null;
-  const never = S.needs ? 'No banks connected yet' : 'Not refreshed yet';
   n.textContent = behind ? `Trying again · as of ${agoLabel(S.syncedAt)}` : S.pulling ? 'Checking your banks…'
-    : S.pullError ? (sync ? (li && li.importedAt ? `As of ${agoLabel(li.importedAt)}` : never) : 'Refresh failed')
+    : old ? `As of ${agoLabel(age.since)}`
+    : doubt ? (doubt === 'asking' ? 'Checking when your banks were last read…' : `Can’t check now${when ? ` · as of ${when}` : ''}`)
+    : S.pullError ? (sync ? (when ? `As of ${when}` : never) : 'Refresh failed')
     : when ? `Refreshed ${when}` : never;
-  n.title = behind ? behind + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
+  n.title = behind ? behind + t : old ? old + t : unknown ? unknown + t : S.pullError ? `Refresh failed: ${S.pullError.replace(/\.?$/, '.')} ${t}` : t;
   if (st) st.title = sync ? n.title : '';
 }
 setInterval(syncNote, 60000);
@@ -374,6 +426,7 @@ setInterval(() => {
   if (document.visibilityState === 'hidden') return;
   ping();
   if (!misses && Date.now() - S.syncedAt >= ASK_EVERY_MS) { held.doubt(); catchUp(true); }
+  if (S.figuresOld || unsure()) syncNote();
 }, PING_MS);
 function connectLive() {
   let retry = 500;
@@ -395,14 +448,14 @@ function connectLive() {
       if (e.data === 'pong') return;
       let m; try { m = JSON.parse(e.data); } catch (err) { return; }
       if (m.t === 'hello') {
-        S.checkedAt = m.checkedAt; S.pulling = !!m.running; syncNote();
+        heard(); hearPulls(m.pulls); S.pulling = !!m.running; syncNote();
         if (m.version) { if (!S.version) S.version = m.version; else if (m.version !== S.version) showUpdate(); }
         held.hear(m.at, m.version); confirmed();
       }
       if (m.t === 'pull') {
         S.pulling = m.state === 'running';
-        S.pullError = m.state === 'error' ? m.message : null;
-        if (m.checkedAt) S.checkedAt = m.checkedAt;
+        if (m.pulls) heard();
+        hearPulls(m.pulls, m.message);
         syncNote();
         if (m.state !== 'running') { held.hear(m.at); confirmed(); }
       }
@@ -414,15 +467,13 @@ function connectLive() {
     ws.onclose = closed;
   })();
 }
-const autoPull = () => fetch('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"auto":true}' })
-  .then(r => r.json()).then(o => { if (o) setNeeds(o.needs || null); }).catch(() => checkSignIn());
 function setNeeds(needs) {
   if (S.needs === needs) return;
   S.needs = needs;
   syncNote();
   if (S.day && !busyTyping() && ['home', 'setup', 'accounts'].includes(S.view)) route();
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoPull(); checkNow(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { autoPull(); syncNote(); checkNow(); } });
 function checkNow() { held.doubt(); catchUpSoon(0); }
 addEventListener('online', checkNow);
 addEventListener('pageshow', e => { if (e.persisted) checkNow(); });
@@ -435,9 +486,11 @@ async function refreshBanks() {
   try {
     const r = await call('/api/refresh', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}' });
     const out = await r.json().catch(() => ({}));
+    if ('pulls' in out) { heard(); hearPulls(out.pulls); }
     if (out.error === 'not_set_up') { setNeeds(out.needs); setStatus('ready'); location.hash = 'setup'; return; }
     if (!r.ok) throw new Error(out.error === 'running' ? 'A refresh is already running.' : out.message || `Refresh failed (${r.status}).`);
     await loadAll();
+    if (S.pullError) throw new Error(`${S.pullError.replace(/\.?$/, '.')} ${figures() ? figures().title : 'Nothing new came in'}.`);
     const odd = (out.notes || []).filter(n => /doesn.t know|doesn.t have|needs attention|no connection has|more than one|no line of their own/.test(n));
     const banks = out.banks || null, refused = banks && banks.refused.length && !banks.asked.length ? banks.refused[0] : null;
     setStatus(odd.length ? 'error' : 'saved', odd.length ? `Refreshed, but check: ${odd[0]}` : refused ? `Refreshed with what Plaid last had: it wouldn’t fetch from your banks on demand (${refused.code})` : `Refreshed: transactions through ${dateLabel(out.through)}${out.plaid && out.plaid.added ? `, ${out.plaid.added} new` : ''}`);
@@ -593,9 +646,9 @@ function pageCtx(arg, sub) {
   return {
     S, PS, arg, sub, today: todayStr(), docs: S.hubDocs || {}, at: held.payload && held.payload.at, categories: CATS(), labels: Object.fromEntries(CATS()),
     summary, budgetCtx, plannedCtx, taxResult, ledgerSync, applyTaxToPlan, rewards: rewardsNow, flowModel: flowModelOrNull,
-    netWorth: netWorthNow, nwPoints,
+    netWorth: netWorthNow, nwPoints, figures, refreshed: () => { const at = refreshedAt(); return S.lastImport && S.lastImport.importedAt ? `<span data-refreshed>${esc(at ? timeLabel(at) : '…')}</span>` : ''; },
     syncTaxEvents, editTax, saveTax,
-    alerts: () => whileUnchanged('alerts', () => PS.alerts(S, { A: summary() && summary().A, pullError: S.pullError, taxResult, flowModel, rewards: rewardsNow })),
+    alerts: () => whileUnchanged('alerts', () => PS.alerts(S, { A: summary() && summary().A, pullError: pullTrouble(), taxResult, flowModel, rewards: rewardsNow })),
     alertAction: async (act, id) => {
       if (act.startsWith('go:')) { location.hash = act.slice(3); return; }
       if (act.startsWith('retry:') && window.ConnectionsCard) {
@@ -624,7 +677,7 @@ function pageCtx(arg, sub) {
     writes: () => S.writes, readWaiting,
     flowCtx: (id, tab) => flowCtx(id, S.decisions.find(x => x.id === id), tab || 'overview'),
     get, put, call, setStatus, changed, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
-    checkSetup: async () => { const r = await call('/api/refresh', { cache: 'no-store' }); setNeeds((await r.json()).needs || null); },
+    checkSetup: async () => { const o = await (await call('/api/refresh', { cache: 'no-store' })).json(); heard(); hearPulls(o.pulls); setNeeds(o.needs || null); syncNote(); },
     reload: loadAll, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
     rerender: () => route(),
   };

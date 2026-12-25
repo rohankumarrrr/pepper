@@ -200,6 +200,9 @@ function staleWhy(stale, connections) {
   }
   return Object.keys(COMES_IN).filter(v => by[v]).map(v => COMES_IN[v]([...by[v]].filter(Boolean).join(', '))).join(' ');
 }
+const COULDNT_REFRESH = 'Pepper couldn’t refresh';
+const pullAlert = age => (age.old ? { id: 'figures-old', group: 'data', level: 'warn', due: null, title: age.title, detail: age.detail }
+  : age.failing ? { id: 'pull-error', group: 'data', level: 'warn', due: null, title: COULDNT_REFRESH, detail: `${age.title}. ${age.detail}` } : null);
 function dataAlerts(ctx) {
   const out = [], today = ctx.today, latest = latestBalances(ctx.balances || []);
   const stale = (ctx.accounts || []).filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card') && latest[a.id] && days(latest[a.id].date, today) > 2);
@@ -210,7 +213,7 @@ function dataAlerts(ctx) {
   for (const x of ctx.broken || []) out.push({ id: `simulation-${x.id}`, group: 'data', level: 'warn', due: null, title: `“${x.title}” can’t be worked out`,
     detail: `${x.error.replace(/ \(global\.\w+\)/, '').replace(/\.?$/, '.')}${x.inPlan ? ' Your plan follows it, so the pay and costs it adds are missing from your budget and forecast until it’s fixed.' : ''}`,
     actions: [{ label: 'Open it', act: `go:sim/${x.id}` }] });
-  if (ctx.pullError) out.push({ id: 'pull-error', group: 'data', level: 'warn', due: null, title: 'Pepper couldn’t refresh', detail: ctx.pullError });
+  if (ctx.pullError) out.push({ id: 'pull-error', group: 'data', level: 'warn', due: null, title: COULDNT_REFRESH, detail: ctx.pullError });
   for (const c of ((ctx.coverage || {}).connections || []).filter(c => c.needsAttention)) out.push({
     id: `connection-${c.institution}`, group: 'data', level: 'warn', due: null, title: `${c.institution} needs you to sign in again`,
     detail: c.via === 'simplefin' ? `SimpleFIN can’t read ${c.institution} until you sign in again, so its accounts may be out of date. Connections on the Accounts page says what SimpleFIN asked for.`
@@ -238,6 +241,6 @@ function alerts(ctx) {
     .sort((a, b) => RANK[a.level] - RANK[b.level] || ((a.due || '9') < (b.due || '9') ? -1 : (a.due || '9') > (b.due || '9') ? 1 : 0));
 }
 
-const api = { alerts, unconfirmed, liquid, connectionStale, CONNECTION_STALE_DAYS };
+const api = { alerts, pullAlert, unconfirmed, liquid, connectionStale, CONNECTION_STALE_DAYS };
 if (node) module.exports = api; else root.Alerts = api;
 })(typeof window !== 'undefined' ? window : globalThis);

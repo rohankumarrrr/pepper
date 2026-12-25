@@ -46,6 +46,7 @@ function makeDom(onScript, absent, cookie, pressable) {
   function el(tag, drawnInPage) {
     const store = { tagName: String(tag || 'div').toUpperCase(), dataset: {}, style: { setProperty() {}, removeProperty() {}, getPropertyValue: () => '' }, children: [], childNodes: [], innerHTML: '', textContent: '', value: '', hidden: false, attributes: {}, options: [] };
     const lastHeard = {}, drawn = { html: null, controls: [] };
+    const held = c => { if (c && typeof c === 'object') c.leave = () => { store.children = store.children.filter(x => x !== c); if (c.id) added.delete('#' + c.id); }; return place(c); };
     const controls = sel => {
       const by = pressable && /^\[data-([\w-]+)\]$/.exec(sel);
       if (!by) return [];
@@ -57,7 +58,7 @@ function makeDom(onScript, absent, cookie, pressable) {
       querySelector: sel => getSel(sel), querySelectorAll: controls, getElementsByTagName: () => [], getElementsByClassName: () => [],
       closest: () => (drawnInPage ? el('div') : null), matches: () => false, contains: () => false,
       addEventListener(t, f) { lastHeard[t] = f; }, emit: (t, e) => lastHeard[t](e), removeEventListener() {}, dispatchEvent() { return true; },
-      appendChild: c => { if (c && c.tagName === 'SCRIPT') onScript(c); return place(c); }, prepend: (...cs) => { store.children.unshift(...cs.map(place)); }, append: (...cs) => { store.children.push(...cs.map(place)); }, remove() {}, insertBefore: c => c, removeChild: c => c, replaceWith() {}, replaceChildren() {}, insertAdjacentHTML() {}, insertAdjacentElement() {}, after() {}, before() {},
+      appendChild: c => { if (c && c.tagName === 'SCRIPT') onScript(c); return place(c); }, prepend: (...cs) => { store.children.unshift(...cs.map(held)); }, append: (...cs) => { store.children.push(...cs.map(held)); }, remove() { if (store.leave) store.leave(); }, insertBefore: c => c, removeChild: c => c, replaceWith() {}, replaceChildren() {}, insertAdjacentHTML() {}, insertAdjacentElement() {}, after() {}, before() {},
       setAttribute(k, v) { store.attributes[k] = String(v); }, getAttribute: k => (k in store.attributes ? store.attributes[k] : null), removeAttribute(k) { delete store.attributes[k]; }, hasAttribute: k => k in store.attributes, toggleAttribute() {},
       getBoundingClientRect: () => ({ left: 0, top: 0, right: 800, bottom: 400, width: 800, height: 400, x: 0, y: 0 }),
       focus() {}, blur() {}, click() {}, scrollIntoView() {}, scrollTo() {}, scrollBy() {}, animate: () => ({ finished: Promise.resolve(), cancel() {} }),

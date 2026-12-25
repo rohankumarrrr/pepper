@@ -1,6 +1,7 @@
 'use strict';
 const Demo = require('../api/demo.js');
 const Routes = require('../api/demo-routes.js');
+const API = require('../api/handlers.js');
 
 const pad = n => String(n).padStart(2, '0');
 const today = () => { const d = new Date(); return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())}`; };
@@ -10,7 +11,7 @@ function makeServer(storage) {
   const store = Demo.storeInTab(storage, today()), sockets = new Set();
   const versioned = async msg => Object.assign({}, msg, { at: await store.hubAt() });
   const tell = async msg => { const heard = msg.t === 'data' || (msg.t === 'pull' && msg.state !== 'running') ? await versioned(msg) : msg; for (const s of sockets) s.hear(heard); };
-  const hello = async () => { await ready; return versioned({ t: 'hello', checkedAt: Date.now() - 4 * 60e3, version: null }); };
+  const hello = async () => { await ready; return versioned({ t: 'hello', pulls: API.pullsOf(await store.lastPull()), version: null }); };
   let ready = store.ready();
   async function answer(req) {
     if (req.path === '/api/demo/start') { ready = store.ready(true); await ready; return { status: 200, json: { ok: true, demo: true } }; }

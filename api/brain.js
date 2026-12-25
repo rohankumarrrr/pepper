@@ -141,6 +141,8 @@ async function ready(store, plaid) {
   return { ready: !needs, needs, missing: needs ? [NEEDS[needs]] : [] };
 }
 
+const pullsNow = async (store, needs) => (needs === 'bank' && !(await store.getBlob(K.sfAccess)) ? null : API.pullsOf(await store.lastPull()));
+
 const LOCAL_DOCS = { review: d => JSON.stringify(Object.assign({}, d, { at: null })), connections: CN.sameConnections, rewards: RW.sameRows, logos: LG.sameLogos };
 async function pull(ctx) {
   const store = ctx.store, now = ctx.now || new Date(), today = dayIn(ctx.timeZone, now), nowISO = now.toISOString();
@@ -156,7 +158,11 @@ async function pull(ctx) {
   const tokens = stored ? {} : await CN.tokens(store, ctx.plaid);
   const synced = stored ? { store: loaded.st, added: 0, removed: 0, errors: [] } : await SYNC.syncAll({ call, token: id => tokens[id] || null, items: () => items,
     load: () => loaded.st, settle: A.rejoin, save: st => savePlaid(store, st, loaded.parts, today) }, { now, today });
+  const refused = synced.errors.filter(e => ['token', 'item', 'accounts', 'transactions'].includes(e.step) && !CN.NOT_OFFERED.test(e.code)), codes = [...new Set(refused.map(e => e.code))].join(', ');
   const sfr = await SF.read(store, ctx.plaid && ctx.plaid.secret, { fetchImpl: ctx.fetchImpl, now, timeZone: ctx.timeZone, pressed: ASKS_BANKS.has(ctx.source), ask: !stored });
+  const answered = sfr.read && !sfr.read.gone && !(sfr.asked && !(sfr.read.last || {}).ok);
+  const them = items.length === 1 ? items[0].institution || 'your bank' : `any of your ${answered ? 'Plaid ' : ''}banks`;
+  const unread = items.length && items.every(i => refused.some(e => e.item === i.item_id)) ? `Pepper couldn’t read ${them} (${codes})` : null;
   const sf = SF.withSimplefin(synced.store, sfr.read, today), st = sf.st;
   if (!Object.keys(st.accounts).length) {
     const why = synced.errors.map(e => e.message).filter(Boolean)[0];
@@ -237,8 +243,13 @@ async function pull(ctx) {
   const report = Object.assign({ unchanged, asOf: summary.asOf, through: summary.coverage.transactionsThrough, pendingCount: summary.coverage.pendingCount,
     months: summary.months.filter(m => m.txnCount).map(m => ({ month: m.month, complete: m.complete })), dailyRows: summary.daily.length, netWorth: nw ? nw.netWorth : null, accounts: extra, notes: summary.notes.concat(choreNotes),
     plaid: { added: synced.added, removed: synced.removed, errors: synced.errors.map(e => `${e.bank} ${e.step}: ${e.code}`) }, arriving: summary.coverage.arriving }, sfReport ? { simplefin: sfReport } : {}, sum);
-  if (!stored) await store.setLastPull(API.pullDone({ ok: true, unchanged, source: ctx.source || 'pepper', summary: report }, nowISO));
-  return { ok: true, unchanged, summary: report, changed: [...changed] };
+  let pulls;
+  if (!stored) {
+    const done = API.pullDone(await store.lastPull(), { ok: true, unchanged, unread, source: ctx.source || 'pepper', summary: report }, nowISO);
+    await store.setLastPull(done);
+    pulls = API.pullsOf(done);
+  }
+  return { ok: true, unchanged, pulls, summary: report, changed: [...changed] };
 }
 
-module.exports = { pull, ready, disconnect, picture, checkout, changes, writeSeries, splitStore, loadPlaid, savePlaid, dayIn, SERIES_KEY };
+module.exports = { pull, ready, pullsNow, disconnect, picture, checkout, changes, writeSeries, splitStore, loadPlaid, savePlaid, dayIn, SERIES_KEY };

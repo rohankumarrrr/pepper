@@ -90,7 +90,7 @@ async function hubTab(o) {
       setTimeout(async () => {
         if (this.gone) return;
         if (!net.socket || !net.up) { this.gone = true; this.onclose(); return; }
-        this.open = true; this.onopen(); send(this, { t: 'hello', checkedAt: null, running: false, version: build, at: await store.hubAt() });
+        this.open = true; this.onopen(); send(this, { t: 'hello', running: false, version: build, at: await store.hubAt() });
       }, 1);
     }
     send(m) { if (net.answers && this.open && m === 'ping') send(this, 'pong'); }
@@ -150,11 +150,12 @@ const until = async (what, check) => { for (let i = 0; i < 1500; i++) { if (chec
 const plain = v => JSON.parse(JSON.stringify(v, (k, x) => (x instanceof Map ? [...x] : x)));
 const MODEL = ['decisions', 'plans', 'planDocs', 'models', 'me', 'accounts', 'balances', 'netWorth', 'actuals', 'catMap', 'periods', 'daily', 'transactions', 'taxYears', 'tax', 'lastImport', 'events', 'eventsDoc', 'expenses', 'bills', 'deposits', 'assumptions', 'sales', 'inv', 'hubDocs'];
 const model = S => { const M = Object.fromEntries(MODEL.map(k => [k, S[k] === undefined ? null : plain(S[k])])); for (const t of Object.values(M.tax)) { delete t.result; delete t.error; } return M; };
+const withItsRefreshTime = T => T.view().replace(/<span data-refreshed>[^<]*<\/span>/g, () => T.drawnWith().ctx.refreshed());
 const words = html => html.replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ');
 async function sameAsFresh(T, store, when, now) {
   const hash = T.W.location.hash, fresh = await hubTab({ store, readOnly: true, now, hash }), why = differs(model(T.S), model(fresh.S), 'S');
   assert.ok(!why, `${when}, the page isn't what a fresh load gives: ${why}`);
-  const [a, b] = [T.view(), fresh.view()], k = [...a].findIndex((c, n) => c !== b[n]);
+  const [a, b] = [T, fresh].map(withItsRefreshTime), k = [...a].findIndex((c, n) => c !== b[n]);
   if (a !== b) assert.fail(`${when}, ${hash || '#home'} doesn't say what a fresh load says: "${words(a.slice(Math.max(0, k - 200), k + 200))}", not "${words(b.slice(Math.max(0, k - 200), k + 200))}"`);
   for (const ws of fresh.net.sockets) ws.gone = true;
 }

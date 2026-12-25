@@ -101,8 +101,8 @@ async function syncItem(ctx, store, item, now, day) {
   const nowISO = now.toISOString(), today = day || localDay(now), errors = [];
   const access_token = await ctx.token(item.item_id);
   const S = store.items[item.item_id] = Object.assign(store.items[item.item_id] || {}, { institution: item.institution, institution_id: item.institution_id, added: item.added || null });
-  if (!access_token) return [{ bank: item.institution, step: 'token', code: 'no_token', message: 'Pepper has no access token for it.' }];
-  const step = async (name, fn) => { try { await fn(); } catch (e) { errors.push({ bank: item.institution, step: name, code: e.code || 'failed', message: e.message }); } };
+  if (!access_token) return [{ item: item.item_id, bank: item.institution, step: 'token', code: 'no_token', message: 'Pepper has no access token for it.' }];
+  const step = async (name, fn) => { try { await fn(); } catch (e) { errors.push({ item: item.item_id, bank: item.institution, step: name, code: e.code || 'failed', message: e.message }); } };
   let products = [], accounts = [];
   await step('item', async () => {
     const r = await ctx.call('/item/get', { access_token });

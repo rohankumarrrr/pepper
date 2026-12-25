@@ -301,6 +301,15 @@ async function importPush(store, push) {
   return out(200, { ok: true, counts }, [...new Set(changed)]);
 }
 
-const pullDone = (report, now) => ({ state: report.ok ? 'done' : 'error', checked_at: now, result: JSON.stringify(Object.assign({}, report, { at: now })) });
+function pullDone(row, report, now) {
+  const goodAt = report.ok && !report.unread ? now : pullsOf(row).goodAt;
+  return { state: report.ok ? 'done' : 'error', checked_at: now, result: JSON.stringify(Object.assign({}, report, { at: now, goodAt })) };
+}
+function pullsOf(row) {
+  const last = (row.result && JSON.parse(row.result)) || {}, triedAt = row.checked_at || null;
+  const goodAt = 'goodAt' in last ? last.goodAt : last.ok === false ? null : triedAt;
+  const message = last.ok === false ? last.message || 'The pull failed.' : last.unread || null;
+  return { goodAt, triedAt, message: message && message.slice(0, 300) };
+}
 
-module.exports = { data, hub, HUB_DOCS, simulations, importPush, pushRefusal, PULL_DOCS, spec, expenseList, pullDone };
+module.exports = { data, hub, HUB_DOCS, simulations, importPush, pushRefusal, PULL_DOCS, spec, expenseList, pullDone, pullsOf };
