@@ -107,13 +107,17 @@ function planSpending(x, ctx) {
 }
 const fromAgency = (dp, x, near) => { const who = x.agency && TX.isRefund(dp) ? TX.agencyIn(dp.name, [x.agency]) : null; return who ? who === x.agency && dp.amount >= Math.min(100, 0.8 * x.amount) : near; };
 const claimSeen = (key, rows) => (rows || []).some(r => r.key === key && +r.amount > 0.005);
+const paymentsTo = ctx => (Ev ? Ev.placePayments(ctx.events, ctx.rows, ctx.path) : { paid: new Map(), unplaced: new Set() });
+const setAside = (r, before = +r.spentBefore || 0) => Math.max(r.part ? +r.total : r.paidBefore ? -Math.max(0, +(r.payback || {}).amount || 0) : 0, (+r.total || 0) - before);
 function carriedClaims(P, ctx) {
   const rows = ctx.rows || [], from = rows.reduce((m, r) => (!m || r.date < m ? r.date : m), null), today = ctx.today;
   if (!Ev || !ctx.events || !from || !today || P.start > today) return [];
-  const have = new Set((P.reserves || []).map(r => r.id));
+  const have = new Set((P.reserves || []).map(r => r.id)), { paid, unplaced } = paymentsTo(ctx), paidIn = (e, from, to) => (paid.get(e) || []).filter(p => p.date >= from && p.date <= to);
+  const before = e => paidIn(e, '', addDays(P.start, -1)).concat(((e.early || {}).paid || []).filter(p => !p.filed)), paidBefore = e => round2(sum(before(e), p => p.amount));
+  const paybackOf = e => { const amount = e.payback ? Ev.owedBack(e, before(e)) : 0; return amount ? { payback: Object.assign({}, e.payback, { amount }) } : {}; };
   return ctx.events.filter(e => e && e.claim && !(e.payments || []).length && !e.archived && !e.expense && +e.amount < 0 && !have.has(e.id) && Ev.applies(e, ctx.path)
-    && Ev.day(e.date) < P.start && Ev.day(e.date) >= from && !claimSeen(Ev.claimKey(e), rows))
-    .map(e => ({ id: e.id, label: e.label, date: Ev.day(e.date), total: round2(-e.amount), spentBefore: 0, match: [Ev.claimKey(e)], event: true, note: e.note, claimKeys: [Ev.claimKey(e)], carried: true }));
+    && Ev.day(e.date) < P.start && Ev.day(e.date) >= from && (paidIn(e, P.start, P.end).some(p => p.amount > 0) || (Ev.paidSoFar(before(e)) < 0.005 && !unplaced.has(Ev.claimKey(e)))))
+    .map(e => Object.assign({ id: e.id, label: e.label, date: Ev.day(e.date), total: round2(-e.amount), spentBefore: paidBefore(e), paidBefore: paidBefore(e), match: [Ev.claimKey(e)], event: true, note: e.note, claimKeys: [Ev.claimKey(e)], purchases: (e.purchases || []).filter(p => p.date >= P.start && p.date <= P.end), carried: true }, paybackOf(e)));
 }
 const basePath = decisions => Object.fromEntries((decisions || []).filter(d => d.base || d.decided).map(d => [d.id, d.decided || d.base]));
 
@@ -282,16 +286,17 @@ function analyze(period, ctx) {
   const onTheWayAtStart = sum(incoming, x => x.amount);
   const inTxns = Array.isArray(ctx.transactions) ? ctx.transactions.filter(t => t.date >= P.start && t.date <= P.end && (!thruAll || t.date <= thruAll)) : null;
   const moneyIn = id => -sum((inTxns || rowsAll).filter(x => +x.amount < 0 && lineOf(x, P) === 'reserve:' + id), x => +x.amount);
+  const { paid: paidTo, unplaced } = paymentsTo(ctx), paidFor = new Set((ctx.events || []).filter(e => Ev.paidSoFar(paidTo.get(e) || []) >= 0.005 || (e.early && Ev.paidSoFar(e.early.paid) >= 0.005)).map(e => e.id)), single = new Set((ctx.events || []).filter(e => e.claim && !(e.payments || []).length).map(e => e.id));
   const reserves = (P.reserves || []).map(r => {
     const before = r.envelope && r.from < P.start && rowsFrom(r.from) ? planSpending({ id: r.expense, match: r.match, matchFrom: r.from, end: addDays(P.start, -1) }, { daily, events: ctx.events, path: ctx.path }).spent
-      : r.countFrom && rowsFrom(r.countFrom) ? round2((ctx.rows || []).filter(x => (r.match || []).includes(x.key) && x.date < P.start && x.date >= r.countFrom).reduce((a, x) => a + +x.amount, 0)) : null;
+      : r.countFrom && rowsFrom(r.countFrom) ? round2((ctx.rows || []).filter(x => (r.match || []).includes(x.key) && x.date < P.start && x.date >= r.countFrom).reduce((a, x) => a + +x.amount, 0)) : r.paidBefore || null;
     const spentBefore = before != null ? before : +r.spentBefore || 0;
-    const full = Math.max(0, (+r.total || 0) - spentBefore);
+    const owes = r.payback ? Math.max(0, +r.payback.amount || 0) : 0;
+    const full = setAside(r, spentBefore);
     if (r.invest) { const moved = !!(today && r.date && today >= r.date); return Object.assign({}, r, { spentBefore: 0, reserved: full, full, spent: moved ? full : 0, left: moved ? 0 : full, over: false, closed: false, closesOn: null, released: 0, moved }); }
     const spent = round2(settled('reserve:' + r.id));
-    const owes = r.payback ? Math.max(0, +r.payback.amount || 0) : 0;
     const paidBack = owes ? round2(Math.min(owes, moneyIn(r.id))) : 0, owed = round2(owes - paidBack);
-    const waiting = (r.claimKeys || []).some(k => !claimSeen(k, ctx.rows));
+    const waiting = single.has(r.id) ? !paidFor.has(r.id) && !r.claimKeys.some(k => unplaced.has(k)) : (r.claimKeys || []).some(k => !claimSeen(k, ctx.rows));
     const closesOn = r.date ? addDays(r.until && r.until > r.date ? r.until : r.date, 7) : null, closed = !waiting && !!(today && closesOn && today > closesOn);
     const released = closed ? round2(Math.max(0, full - Math.max(0, spent - owed))) : 0;
     const reserved = round2(full - released);
@@ -638,6 +643,6 @@ const MON = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct
 function fmt(v) { const a = Math.abs(v), s = (v < 0 ? '−$' : '$') + a.toLocaleString('en-US', { minimumFractionDigits: a % 1 ? 2 : 0, maximumFractionDigits: 2 }); return s; }
 function label(d) { const M = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec']; return M[+d.slice(5, 7) - 1] + ' ' + (+d.slice(8, 10)); }
 
-const api = { stillToCome, checksToCome, BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
+const api = { stillToCome, checksToCome, setAside, BUCKET_LABELS, BILL_EVERY: EVERY, billsUntilMove, dnum, dstr, span, addDays, bankHoliday, businessDayOnOrBefore, latestBalances, cashOf, linesFor, lineOf, movedPurchases, planLines, planOf, planSpending, analyze, replan, resolvePeriod, basePath, fmt, label, monthShares, budgetsFrom, usualMonth, followDecision, monthlyPeriods, vestItems, investItems, planItems, billDates, billsIn, billMonthly };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Budget = api;
 })(typeof window !== 'undefined' ? window : globalThis);

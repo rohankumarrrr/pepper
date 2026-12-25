@@ -37,6 +37,7 @@ const OWNED = [
   { what: 'when Pepper last read one bank in full, and whether that’s old', owner: 'core/overview.js', use: 'Overview.unreadBanks (bank, since, never, old, title, lastRead, code), on imports/connections', pattern: /\bunread\.(?:since|from|never)\b|Pepper last read it\b/ },
   { what: 'how old Pepper’s figures are, and why', owner: 'core/overview.js', use: 'Overview.figuresAge (since, old, failing, title, why, detail), on API.pullsOf’s answer', pattern: /figures are from\b|\bnow\w*(?:\(\))?\s*-\s*[^;]*\bgoodAt\b/ },
   { what: 'what’s still to come of money you expect, such as a month’s pay with one of its two checks in', owner: 'core/budget.js', use: 'Budget.stillToCome (and Budget.checksToCome for which checks)', pattern: /\.amount\b[^,;]*-\s*\(?(?:\w+\.)+receivedSoFar\b|!\s*\w+\.received\b[^;]*\.amount\b/ },
+  { what: 'which payments count toward a planned event', owner: 'core/events.js', use: 'Events.claimedPayments (each payment goes to one event), or the event’s early (what was paid before it’s due, and whether that’s all of it)', pattern: /Seen\((?:EV|Ev)\.claimKey\(\w+\)|claimKey\(\w+\)\s*===\s*\w+\.key/ },
   { what: 'an amount typed for an event, and the mark that says it was typed', owner: 'core/events.js', use: 'Events.typeAmount', pattern: /\be\.(?:kind|amount) = / },
   { what: 'the days an event’s money can move on', owner: 'core/events.js', use: 'Events.windowOf (from, to)', pattern: /\be\.(?:from|to) \|\| / },
 ];

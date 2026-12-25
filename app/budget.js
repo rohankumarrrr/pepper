@@ -156,7 +156,7 @@ function setupNumbers(S0, ctx) {
   const added = S0.newEvents.filter(x => x.label && +x.amount && x.date >= S0.start && x.date <= S0.end);
   const plan = S0.pay ? planOf(S0) : { incoming: [], reserves: [] }, pay = plan.incoming, invest = plan.reserves;
   const invested = invest.reduce((a, r) => a + r.total, 0);
-  const reserved = ev.reserves.reduce((a, r) => a + r.total, 0) + added.filter(x => x.kind === 'out').reduce((a, x) => a + Math.abs(+x.amount), 0) + invested;
+  const reserved = ev.reserves.reduce((a, r) => a + B.setAside(r), 0) + added.filter(x => x.kind === 'out').reduce((a, x) => a + Math.abs(+x.amount), 0) + invested;
   const incoming = ev.incoming.reduce((a, x) => a + x.amount, 0) + added.filter(x => x.kind === 'in').reduce((a, x) => a + Math.abs(+x.amount), 0) + pay.reduce((a, x) => a + x.amount, 0);
   const budgetTotal = Object.values(S0.budgets).reduce((a, v) => a + (+v || 0), 0);
   return { days, opening, ev, pay, invest, invested, reserved, incoming, budgetTotal };

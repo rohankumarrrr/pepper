@@ -11,6 +11,7 @@ const FL = node ? require('./flows.js') : root.Flows;
 const AL = node ? require('./alerts.js') : root.Alerts;
 const IV = node ? require('./investments.js') : root.Investments;
 const T = node ? require('./tax.js') : root.Tax;
+const OV = node ? require('./overview.js') : root.Overview;
 const RW = node ? require('./rewards.js') : root.Rewards;
 
 const r2 = v => Math.round(v * 100) / 100;
@@ -62,9 +63,11 @@ const periodList = S => (S.periods.plan || {}).periods || [];
 const baseDecision = S => S.decisions.find(d => d.base) || S.decisions.find(d => d.status !== 'decided') || S.decisions[0];
 const modelOf = (S, d) => { const M = d && S.models[d.id]; return M && !M.flow && M.sims ? M : null; };
 const storedEvents = S => S.eventsDoc.plan.events || [];
+const movedEarly = S => OV.movedEarly(storedEvents(S), S.deposits, S.taxPayments, S.daily, S.path);
+const movedEvents = S => OV.onDayMoved(storedEvents(S), movedEarly(S), S.daily, S.path);
 function planEvents(S) {
   const d = baseDecision(S), M = modelOf(S, d), O = M && M.shared.options[d.decided || d.base];
-  return O ? storedEvents(S).concat(DE.oneTimePayments(O)) : storedEvents(S);
+  return O ? movedEvents(S).concat(DE.oneTimePayments(O)) : movedEvents(S);
 }
 const forecastCtx = (S, path) => ({ today: S.today, periods: periodList(S), daily: S.daily, balances: S.balances, accounts: S.accounts,
   lastImport: S.lastImport, events: S.events, path: path || S.path, categories: CATS(S), deposits: S.deposits, bills: S.bills, transactions: S.transactions, sales: S.sales || [] });
@@ -165,12 +168,13 @@ function handoffFor(S, d, shared) {
   const planPays = followed ? DE.oneTimePayments(followed) : [];
   const sameJob = O => !!followed && O.start === followed.start && String(O.name || '').startsWith(followed.name);
   const paymentsOf = O => DE.oneTimePayments(O).map(p => Object.assign(p, { inPlan: planPays.some(x => (x.date === p.date && x.amount === p.amount) || (sameJob(O) && (x.label === p.label || x.date === p.date))) }));
-  const H = FC.forDecision(Object.assign(forecastCtx(S), { events: storedEvents(S) }), d.id, keys.map(k => ({ key: k, start: shared.options[k].start, payments: paymentsOf(shared.options[k]) })), {
+  const H = FC.forDecision(Object.assign(forecastCtx(S), { events: movedEvents(S) }), d.id, keys.map(k => ({ key: k, start: shared.options[k].start, payments: paymentsOf(shared.options[k]) })), {
     assumptions: S.assumptions || shared.global,
     gapMonthly: (k, y) => DE.sumCats(DE.costsFor(shared, k, 'preStart', y).prof),
     gapProfile: (k, y) => DE.costsFor(shared, k, 'preStart', y).prof,
   });
-  for (const h of Object.values(H)) if (h.withPlanPay) h.payFrom = (followed && followed.name) || 'your job';
+  const early = Object.fromEntries([...movedEarly(S)].map(([e, moved]) => [e.id, moved]));
+  for (const h of Object.values(H)) Object.assign(h, { early }, h.withPlanPay ? { payFrom: (followed && followed.name) || 'your job' } : {});
   return Object.keys(H).length ? H : null;
 }
 const namesOf = d => (d.options || []).map(o => ({ key: o.key, name: o.name }));
@@ -313,7 +317,6 @@ function load(S, data) {
   S.expenses = Array.isArray(data.expenses) ? data.expenses : [];
   S.transactions = series('transactions');
   S.deposits = deposits.deposits || [];
-  S.taxPayments = deposits.taxPayments || [];
   S.connections = doc('imports/connections') || null;
   S.rewardsDoc = doc('profile/rewards') || null;
   S.rewardsRows = doc('imports/rewards') || null;
@@ -322,6 +325,7 @@ function load(S, data) {
   S.bills = S.billsRaw = bills.bills || [];
   S.eventsDoc = eventsDoc && eventsDoc.plan ? clone(eventsDoc) : { plan: { events: [] } };
   S.events = storedEvents(S);
+  S.taxPayments = OV.returnPayments(S.events, deposits.taxPayments);
   S.reminders = S.eventsDoc.plan.reminders || [];
   const kinds = new Map(S.expenses.map(x => [x.id, x.kind]));
   for (const e of S.events) if (kinds.has(e.expense)) { if (kinds.get(e.expense) === 'envelope') e.envelope = true; else delete e.envelope; }

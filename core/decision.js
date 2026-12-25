@@ -2,6 +2,7 @@
 'use strict';
 
 const Tax = typeof module !== 'undefined' && module.exports && typeof require === 'function' ? require('./tax.js') : root.Tax;
+const Ev = typeof module !== 'undefined' && module.exports && typeof require === 'function' ? require('./events.js') : root.Events;
 const { TAX, progressive, nyTax, k401Limit, limit415, hsaLimit, annualTax, investRates, iraRoute, ownRate } = Tax;
 
 const MONTHS = ['Jan', 'Feb', 'Mar', 'Apr', 'May', 'Jun', 'Jul', 'Aug', 'Sep', 'Oct', 'Nov', 'Dec'];
@@ -438,8 +439,12 @@ function simulate(plan, key) {
     evMap.get(i).push({ label, amount });
     if (paidMonthly && on < payday(i)) beforePayday.set(i, (beforePayday.get(i) || 0) + amount);
   };
-  for (const e of (plan.events || []).concat(payments)) {
-    if (!appliesTo(e, key)) continue;
+  const notInTheStart = e => {
+    const early = H && (H.early || {})[e.id], amount = !early ? +e.amount : +e.amount > 0 ? (early.paid[0].date < H.date ? 0 : +e.amount) : Ev.leftToPay(e, early, H.date);
+    return !early ? e : amount ? Object.assign({}, e, { amount }) : null;
+  };
+  for (const e of (plan.events || []).concat(payments).map(notInTheStart)) {
+    if (!e || !appliesTo(e, key)) continue;
     if (Array.isArray(e.payments) && e.payments.length) {
       for (const p of e.payments) {
         if (H && String(p.date).slice(0, 10) < H.date) continue;

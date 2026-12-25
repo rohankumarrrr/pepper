@@ -345,7 +345,7 @@ function reserved(M) {
     const lead = r.invest ? `<span class="circ" style="--h:var(--acc-ink)">${U.icon('chart')}</span>` : r.expense ? U.circ('trip', 'plane', true) : `<span class="circ" style="--h:var(--acc-ink)">${U.icon('calendar')}</span>`;
     const sub = r.invest ? `${r.moved ? 'Moved' : 'Moves'} ${U.dateLabel(r.date)} · a planned buy`
       : r.closed ? `closed ${U.dateLabel(r.closesOn)}${r.released >= 1 ? `, ${whole(r.released)} back` : ''}`
-      : `${r.date ? `${U.dateLabel(r.date)} · ` : ''}${whole(r.spent)} spent of ${whole(r.reserved)}`;
+      : `${r.date ? `${U.dateLabel(r.date)} · ` : ''}${r.part && r.reserved < 0 ? 'paid back to you' : r.paidBefore && r.reserved < 0.5 ? 'paid early' : `${whole(r.spent)} spent of ${whole(r.reserved)}`}`;
     return U.row({ button: `data-res="${k}"`, lead, name: esc(r.label), sub, amt: cents(r.left), tone: r.over ? 'bad' : '' });
   });
   return U.card({ title: 'Reserved', cls: 'b-res', more: ['Reserve for a plan', '#plans'] },
@@ -482,13 +482,13 @@ const PANELS = {
       ...(r.reimbursed && +r.reimbursed.amount >= 0.5 ? [['Back in your pay', cents(+r.reimbursed.amount)]] : []), ...(r.owes ? [['Their share', `${cents(r.owed)} still owed`]] : [])];
     const info = kv.map(([k, v]) => `<div class="kv"><span class="k">${k}</span><span class="v amt">${v}</span></div>`).join('');
     if (r.expense) return { title: r.label, html: `<div class="kv"><span class="k">In this period</span><span class="v amt">${cents(+r.total || 0)}</span></div>${info}<a class="btn out sm" href="#plans/${encodeURIComponent(r.expense)}">Open the plan</a>` };
-    const ro = r.parent || r.carried ? ' disabled' : '';
-    const ev = r.event && !r.parent && ((bc.eventsDoc && bc.eventsDoc.plan && bc.eventsDoc.plan.events) || []).find(e => e.id === r.id), hap = ev && ev.happens, hv = typeof hap === 'string' ? hap : (hap && hap.from) || '';
+    const ro = r.parent || r.carried || r.part ? ' disabled' : '';
+    const ev = r.event && !r.parent && !r.part && ((bc.eventsDoc && bc.eventsDoc.plan && bc.eventsDoc.plan.events) || []).find(e => e.id === r.id), hap = ev && ev.happens, hv = typeof hap === 'string' ? hap : (hap && hap.from) || '';
     return { title: r.label, html: `${field('Name', `data-p="row" data-k="label"${ro}`, r.label)}
       <div class="b-pair">${field('When', `data-p="row" data-k="date"${ro}`, r.date || '', 'date')}${field(r.owes ? 'Your share' : 'Total', `data-p="row" data-k="total" min="0" step="10"${ro}`, +r.total || 0, 'number')}</div>
       ${!r.invest && r.spentBeforeFrom !== 'feed' ? field(`Spent before ${U.dateLabel(p.start)}`, `data-p="row" data-k="spentBefore" min="0" step="10"${ro}`, +r.spentBefore || 0, 'number') : ''}
       ${ev ? field('Happens', 'data-p="row" data-k="happens"', hv, 'date') : ''}
-      ${info}${r.parent ? '<p class="sub">Spread over several months; change it in your events.</p>' : r.carried ? '<p class="sub">Carried from an earlier period until you pay it.</p>' : '<button type="button" class="btn dng sm" data-p="remove">Remove from your plan</button>'}` };
+      ${info}${r.parent ? '<p class="sub">Spread over several months; change it in your events.</p>' : r.carried ? '<p class="sub">Carried from an earlier period until you pay it.</p>' : r.part && !r.part.settled ? `<p class="sub">The part you’ve paid of what’s due ${U.dateLabel(r.part.due)}. Change it in that period.</p>` : `${r.part ? `<p class="sub">Paid before it was due on ${U.dateLabel(r.part.due)}.</p>` : '<button type="button" class="btn dng sm" data-p="remove">Remove from your plan</button>'}`}` };
   },
   'add-in': M => addForm(M, false),
   'add-out': M => addForm(M, true),
@@ -559,7 +559,7 @@ function setup(el, ctx, bc) {
     + (N.days ? kvr(days(N.days), `${cents(N.budgetTotal / N.days)} a day`) : '');
   const srcs = (V.lately ? [['lately', 'What you actually spend lately']] : []).concat(V.sources.map(x => [x.id, `${x.name}’s living costs (${x.title})`]))
     .concat(V.saved.slice().sort((a, b) => (a.start < b.start ? 1 : -1)).map(x => [`copy:${x.id}`, `A copy of ${x.label}`])).concat([['blank', 'Blank']]);
-  const evRows = N.ev.reserves.map(r => [r.date, r.label, -r.total, '']).concat(N.ev.incoming.map(x => [x.date, x.label, x.amount, ''])).concat(N.pay.map(x => [x.date, x.label, Math.round(x.amount), 'estimate'])).concat(N.invest.map(r => [r.date, r.label, -Math.round(r.total), 'to investments']));
+  const evRows = N.ev.reserves.map(r => [r.date, r.label, -B.setAside(r), '']).concat(N.ev.incoming.map(x => [x.date, x.label, x.amount, ''])).concat(N.pay.map(x => [x.date, x.label, Math.round(x.amount), 'estimate'])).concat(N.invest.map(r => [r.date, r.label, -Math.round(r.total), 'to investments']));
   el.innerHTML = `<div class="b-page b-setup">
     ${S0.errors.length ? `<section class="card b-errors" role="alert" tabindex="-1"><div class="ch"><h2>Before it can be saved</h2></div>${S0.errors.map(e => `<p class="b-warn bad">${U.icon('alert')}${esc(e)}</p>`).join('')}</section>` : ''}
     <div class="grid b-main">

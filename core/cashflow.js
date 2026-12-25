@@ -4,6 +4,7 @@
 const node = typeof module !== 'undefined' && module.exports && typeof require === 'function';
 const B = node ? require('./budget.js') : root.Budget;
 const OV = node ? require('./overview.js') : root.Overview;
+const EV = node ? require('./events.js') : root.Events;
 const { addDays, dnum, latestBalances, businessDayOnOrBefore } = B;
 const r2 = v => Math.round(v * 100) / 100;
 const daysBetween = (a, b) => dnum(b) - dnum(a);
@@ -135,7 +136,7 @@ function sharesOf(ctx, cards) {
 
 const baseId = id => String(id || '').split(/[#:]/)[0];
 const taxEvents = (events, deposits, taxPayments) => {
-  const moved = OV.taxMoved(events, deposits, taxPayments), ahead = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || '') && !moved.has(e.id));
+  const moved = OV.taxMoved(events, deposits, taxPayments), ahead = (events || []).filter(e => /^taxes\/\d{4}$/.test(e.source || '') && !moved.has(e.id)).map(e => (e.early ? Object.assign({}, e, { amount: EV.leftToPay(e, e.early) }) : e));
   const total = list => (list.length ? { source: list[0].source, amount: r2(list.reduce((a, e) => a + +e.amount, 0)) } : null);
   const refunds = ahead.filter(e => +e.amount > 0), owed = ahead.filter(e => +e.amount < 0);
   return { refunds, owed, refund: total(refunds), due: total(owed) };

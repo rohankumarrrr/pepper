@@ -27,9 +27,10 @@ const owesNJ = { id: 'tnj', label: '2026 NJ tax due', date: '2027-04', amount: -
 
 function simulate(today, { opening = OPENING, settings = {}, events = [back, owesNJ], filedOn = FILED, money = [refund, newJersey, irs] } = {}) {
   const has = id => events.some(e => e.id === id), landed = money.filter(x => x.date <= today);
-  const deposits = landed.filter(x => x.kind === 'tax' || x.kind === 'payroll'), taxPayments = landed.filter(x => (x === newJersey && has('tnj')) || (x === irs && events.includes(owesIRS)));
+  const deposits = landed.filter(x => x.kind === 'tax' || x.kind === 'payroll'), taxPayments = landed.filter(x => (x === newJersey && has('tnj')) || (x.name === irs.name && events.includes(owesIRS)));
   const balance = opening + (events.includes(back) ? deposits.filter(x => x.kind === 'tax').reduce((a, x) => a + x.amount, 0) : 0) - taxPayments.reduce((a, x) => a + x.amount, 0);
   const ctx = { today, until: UNTIL, accounts: [{ id: 'chk', name: 'Checking', bucket: 'cash', active: true }], balances: [{ account: 'chk', date: today, balance }], events, periods: [], lastImport: {}, coverage: {}, statements: [], transactions: [], filedOn, deposits, taxPayments, settings };
+  ctx.events = OV.onDayMoved(events, OV.movedEarly(events, deposits, taxPayments, []), []);
   ctx.forecast = FC.run(Object.assign({}, ctx, { events: [] }), { until: UNTIL, assumptions: {} });
   return CF.run(ctx);
 }
@@ -51,6 +52,14 @@ test('tax owed to the IRS counts once too, beside New Jersey’s, whichever is p
   assert.deepStrictEqual(seen('2027-03-16'), []);
   assert.deepStrictEqual(taxDays(simulate('2027-03-16', { events, money: [irs] })), [['2027-04-15', -NJ]], 'nor the IRS’s for New Jersey’s');
   for (const day of ['2027-03-08', '2027-03-09', '2027-03-16', '2027-05-11']) assert.strictEqual(end(simulate(day, { events })), OPENING - IRS - NJ, `the same end, seen from ${day}`);
+});
+
+test('part of what the IRS is owed, paid early, comes off it in a cash-flow simulation and in the alert', () => {
+  const events = [owesIRS], money = [Object.assign({}, irs, { amount: 500 })], seen = day => simulate(day, { events, money });
+  assert.deepStrictEqual([taxDays(seen('2027-03-15')), taxDays(seen('2027-03-16'))], [[['2027-04-15', -IRS]], [['2027-04-15', 500 - IRS]]]);
+  for (const day of ['2027-03-15', '2027-03-16', '2027-04-02']) assert.strictEqual(end(seen(day)), OPENING - IRS, `the same end, seen from ${day}`);
+  const [alert] = AL.alerts({ today: '2027-03-20', tax: { year: 2026, inputs: { filed: FILED }, result: { year: 2026, chosenFederalRefund: -IRS }, deposits: [], taxPayments: money } }).filter(a => /^tax-/.test(a.id));
+  assert.match(alert.title, /\$820\b/);
 });
 
 test('an estimated payment in January isn’t taken for what’s owed in April', () => {

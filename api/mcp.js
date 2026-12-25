@@ -93,8 +93,9 @@ function upcomingItems(P, end) {
   for (const p of list) items.push(...OV.upcoming({ today, from: p.start > today ? p.start : today, to: p.end < end ? p.end : end, A: P.analyzePeriod(p), daily: S.daily, transactions: S.transactions }).items);
   for (let d = today; d <= end; d = BU.addDays(d, 1)) {
     if (list.some(p => p.start <= d && d <= p.end)) continue;
-    for (const e of EV.between(S.events, d, d, S.path, today).filter(x => !x.paid)) {
-      items.push({ date: d, kind: +e.amount < 0 ? 'out' : 'in', label: e.label, amount: r2(-e.amount + (e.payback ? +e.payback.amount || 0 : 0)), expense: e.expense });
+    for (const e of EV.between(S.events, d, d, S.path, today).filter(x => !x.paid && (+x.amount || x.payback))) {
+      const out = EV.priceOf(e);
+      if (out) items.push({ date: d, kind: out > 0 ? 'out' : 'in', label: e.label, amount: out, expense: e.expense });
       if (e.payback) items.push({ date: e.payback.by || d, kind: 'in', label: `${e.payback.from || 'Paid back'}: ${e.payback.for || e.label}`, note: 'paid back', amount: -r2(e.payback.amount), expense: e.expense });
     }
   }

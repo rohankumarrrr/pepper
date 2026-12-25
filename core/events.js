@@ -12,6 +12,8 @@ function lastDay(e) {
   const { to } = windowOf(e);
   return /^\d{4}-\d{2}-\d{2}$/.test(to || '') ? to : monthEnd(e.date);
 }
+const daysBefore = (d, n) => new Date(Date.parse(d + 'T00:00:00Z') - n * 864e5).toISOString().slice(0, 10);
+const claimFrom = e => (e.claim && e.claim.from) || daysBefore(windowOf(e).from || day(e.date), 30);
 const goesOut = e => +e.amount < 0 || (+e.amount === 0 && e.kind !== 'in');
 function typeAmount(e, amount, direction) {
   const out = direction ? direction === 'out' : +amount ? amount < 0 : goesOut(e);
@@ -24,6 +26,52 @@ function applies(e, path) {
   return Object.entries(e.applies).every(([dec, opts]) => !path || path[dec] == null || (opts || []).includes(path[dec]));
 }
 
+const cents = v => Math.round(v * 100) / 100;
+const total = list => cents(list.reduce((a, p) => a + p.amount, 0));
+const paidBackOf = e => Math.max(0, (e.payback && +e.payback.amount) || 0), priceOf = e => cents(-e.amount + paidBackOf(e));
+const paidSoFar = paid => total(paid.filter(p => !p.back));
+const owedBack = (e, paid) => Math.max(0, cents(paidBackOf(e) + total(paid.filter(p => p.back))));
+function leftToPay(e, early, before) {
+  const paid = early.paid.filter(p => !before || p.date < before), owed = owedBack(e, paid);
+  return early.settled && paid.length === early.paid.length ? owed : Math.min(owed, cents(+e.amount + total(paid)));
+}
+function paybackAhead(e) {
+  if (!e.early || !e.payback) return e.payback;
+  const amount = owedBack(e, e.early.paid);
+  return amount >= 0.005 ? Object.assign({}, e.payback, { amount }) : undefined;
+}
+
+const daysApart = (a, b) => Math.round((Date.parse(b) - Date.parse(a)) / 864e5);
+const daysOff = (e, d) => Math.max(0, daysApart(d, windowOf(e).from || day(e.date)), daysApart(lastDay(e) || day(e.date), d));
+const nearestTo = (list, d) => list.reduce((best, e) => (!best || daysOff(e, d) < daysOff(best, d) ? e : best), null);
+const nothingLeft = e => !!e.early && e.early.settled && !paybackAhead(e);
+function placePayments(events, rows, path) {
+  const claims = (events || []).filter(e => e.claim && !e.archived && !e.expense && !(e.payments || []).length && +e.amount < 0 && applies(e, path)).sort((a, b) => (day(a.date) < day(b.date) ? -1 : 1));
+  const paid = new Map(), unplaced = new Set(), of = e => paid.get(e) || [], leftOn = e => cents(priceOf(e) - paidSoFar(of(e))), lastPaid = e => of(e).filter(p => p.amount > 0).pop().date;
+  const goingOut = (list, d, left) => {
+    const open = list.filter(e => leftOn(e) >= 0.5), e = nearestTo(open, d), next = e && nearestTo(open.filter(x => x !== e), d);
+    return e && { e, amount: next && left - leftOn(e) >= leftOn(next) - 0.5 ? leftOn(e) : left };
+  };
+  const comingBack = (list, d, left) => {
+    const owing = nearestTo(list.filter(e => owedBack(e, of(e)) >= 0.005), d);
+    if (owing) return { e: owing, amount: Math.min(left, owedBack(owing, of(owing))), back: true };
+    const refunded = list.filter(e => paidSoFar(of(e)) >= 0.005).sort((a, b) => (lastPaid(a) < lastPaid(b) ? 1 : -1))[0];
+    return refunded && { e: refunded, amount: Math.min(left, paidSoFar(of(refunded))) };
+  };
+  const mine = claims.length ? (rows || []).filter(x => !x.moved && /^events\//.test(x.key) && Math.abs(+x.amount) > 0.005).sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)) : [];
+  for (const r of mine) {
+    const list = claims.filter(e => claimKey(e) === r.key && r.date >= claimFrom(e)), out = +r.amount > 0;
+    for (let left = Math.abs(+r.amount); left > 0.005;) {
+      const to = (out ? goingOut : comingBack)(list, r.date, left);
+      if (!to) { if (out) unplaced.add(r.key); break; }
+      paid.set(to.e, of(to.e).concat(Object.assign({ date: r.date, amount: cents(out ? to.amount : -to.amount), filed: true }, to.back ? { back: true } : {})));
+      left = cents(left - to.amount);
+    }
+  }
+  return { paid, unplaced };
+}
+const claimedPayments = (events, rows, path) => placePayments(events, rows, path).paid;
+
 function slices(events, today) {
   const out = [];
   for (const e of events || []) {
@@ -35,7 +83,7 @@ function slices(events, today) {
       continue;
     }
     const n = Math.max(1, +e.months || 1);
-    if (n === 1) { out.push(e); continue; }
+    if (n === 1) { out.push(e.early ? Object.assign({}, e, { amount: leftToPay(e, e.early), whole: +e.amount, payback: paybackAhead(e) }) : e); continue; }
     const d0 = day(e.date), y = +d0.slice(0, 4), m = +d0.slice(5, 7) - 1;
     for (let k = 0; k < n; k++) {
       const t = new Date(Date.UTC(y, m + k, 1)).toISOString().slice(0, 7);
@@ -45,7 +93,7 @@ function slices(events, today) {
   return out;
 }
 function between(events, from, to, path, today) {
-  return slices(events, today).filter(e => applies(e, path) && day(e.date) >= from && day(e.date) <= to);
+  return slices((events || []).filter(e => !nothingLeft(e)), today).filter(e => applies(e, path) && day(e.date) >= from && day(e.date) <= to);
 }
 
 function forDecision(events, decisionId, optionKeys, path) {
@@ -89,9 +137,15 @@ function addPayback(a, b) {
 const heldAcross = e => !!(e.envelope && e.expense && e.from && e.to);
 function forPeriod(period, events, path, today) {
   const carried = Object.fromEntries((events || []).filter(e => e.carried).map(e => [e.id, e.carried[period.id]])), notesOf = id => Object.assign({}, carried[id], (period.eventNotes || {})[id]), order = new Map((events || []).map((e, k) => [e.id, k]));
-  const inside = between((events || []).filter(e => !heldAcross(e)), period.start, period.end, path, today);
+  const here = p => p.date >= period.start && p.date <= period.end, paidHere = e => (e.early ? e.early.paid.filter(p => p.filed && here(p)) : []);
+  const asItBegan = e => { const paid = e.early && e.early.paid.filter(p => p.date < period.start || !p.filed); return e.early ? Object.assign({}, e, { early: paid.length ? { settled: e.early.settled, paid } : null }) : e; };
+  const inside = slices((events || []).filter(e => !heldAcross(e) && !(nothingLeft(e) && !paidHere(e).length)).map(asItBegan), today).filter(e => applies(e, path) && here({ date: day(e.date) }));
+  const paidBefore = e => (e.early ? total(e.early.paid) : 0);
+  const partPaidHere = e => Object.assign({}, e, { early: null, match: [], payback: undefined, part: { due: day(e.date), settled: e.early.settled }, amount: -total(paidHere(e)), date: (paidHere(e).filter(p => p.amount > 0).pop() || paidHere(e).pop()).date });
+  const partsPaidHere = (events || []).filter(e => !e.archived && applies(e, path) && !here({ date: day(e.date) }) && Math.abs(total(paidHere(e))) >= 0.005).map(partPaidHere);
   const merged = [];
-  for (const e of inside.filter(goesOut)) {
+  const owes = e => !!e.early || goesOut(e);
+  for (const e of inside.filter(owes).concat(partsPaidHere)) {
     const m = e.payment && merged.find(x => x.payment && x.parent === e.parent);
     if (m) {
       m.amount = +m.amount + +e.amount; if (day(e.date) > day(m.date)) m.date = e.date;
@@ -103,15 +157,15 @@ function forPeriod(period, events, path, today) {
   merged.sort((a, b) => order.get(a.parent || a.id) - order.get(b.parent || b.id));
   const keysOf = e => (e.expense ? [] : e.claim && !e.payment ? [claimKey(e)] : e.payKeys || []);
   const reserves = merged.map(e => Object.assign({
-    id: e.id, label: e.label, date: day(e.date), total: Math.round(-(+e.amount) * 100) / 100, spentBefore: 0, match: (e.match || []).concat(keysOf(e)), event: true, note: e.note,
+    id: e.id, label: e.label, date: day(e.date), total: cents(-(e.early ? e.whole : +e.amount)), spentBefore: 0, match: (e.match || []).concat(keysOf(e)), event: true, note: e.note,
   }, windowOf(e), !e.expense && !e.payment && lastDay(e) ? { until: lastDay(e) } : {}, keysOf(e).length ? { claimKeys: keysOf(e) } : {}, e.expense ? { expense: e.expense } : {}, heldAcross(e) ? { envelope: true } : {}, e.payback ? { payback: e.payback } : {}, e.reimbursed ? { reimbursed: e.reimbursed } : {},
-    e.purchases ? { purchases: e.purchases.filter(p => p.date >= period.start && p.date <= period.end) } : {}, notesOf(e.id)));
-  const incoming = inside.filter(e => !goesOut(e)).map(e => Object.assign({
+    e.purchases ? { purchases: e.purchases.filter(p => p.date >= period.start && p.date <= period.end) } : {}, notesOf(e.id), e.part ? { part: e.part, spentBefore: 0 } : {}, paidBefore(e) ? { paidBefore: paidBefore(e), spentBefore: paidBefore(e) } : {}));
+  const incoming = inside.filter(e => !owes(e)).map(e => Object.assign({
     id: e.id, label: e.label, date: day(e.date), amount: +e.amount, received: false, event: true,
   }, e.expense ? { expense: e.expense } : {}, e.agency ? { agency: e.agency } : {}, notesOf(e.id)));
   return { reserves, incoming };
 }
 
-const api = { day, claimKey, windowOf, goesOut, typeAmount, applies, slices, between, forDecision, fromDecision, forPeriod };
+const api = { day, claimKey, placePayments, claimedPayments, claimFrom, priceOf, paidSoFar, owedBack, paybackAhead, leftToPay, windowOf, goesOut, typeAmount, applies, slices, between, forDecision, fromDecision, forPeriod };
 if (typeof module !== 'undefined' && module.exports) module.exports = api; else root.Events = api;
 })(typeof window !== 'undefined' ? window : globalThis);

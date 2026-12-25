@@ -549,7 +549,7 @@ function taxResult(year) {
 
 function ledgerSync(result) {
   const want = T.ledgerEvents(result).map(w => Object.assign({}, w, { applies: 'all' }));
-  const have = want.map(w => S.events.find(e => e.id === w.id) || null), extra = S.events.some(e => T.LEDGER_IDS.includes(e.id) && !want.some(w => w.id === e.id));
+  const inPlan = S.eventsDoc.plan.events || [], have = want.map(w => inPlan.find(e => e.id === w.id) || null), extra = inPlan.some(e => T.LEDGER_IDS.includes(e.id) && !want.some(w => w.id === e.id));
   const inSync = !extra && want.every((w, k) => have[k] && have[k].amount === w.amount && String(have[k].date).slice(0, 7) === w.date.slice(0, 7));
   const typed = f => have.some(e => e && T.typedIn(e, f));
   return [{ title: 'your plan', want, have, inSync, typed: typed('amount') ? 'a figure you typed' : typed('date') ? 'a date you picked' : null }];
@@ -690,7 +690,7 @@ function pageCtx(arg, sub) {
     get, put, call, setStatus, changed, setSub, actions: $('#page-actions'), panel, setTitle: t => { $('#page-title').textContent = t; },
     checkSetup: async () => { const o = await (await call('/api/refresh', { cache: 'no-store' })).json(); heard(); hearPulls(o.pulls); setNeeds(o.needs || null); syncNote(); },
     reload: loadAll, refresh: refreshBanks, go: h => { if (location.hash === h) route(); else location.hash = h; },
-    rerender: () => route(),
+    rerender: () => { S.events = PS.planEvents(S); route(); },
   };
 }
 window.addEventListener('hashchange', () => { const skip = movedTo && location.hash === movedTo; movedTo = null; if (!skip) route(); });

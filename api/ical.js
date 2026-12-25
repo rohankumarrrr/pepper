@@ -85,7 +85,9 @@ function view(P, upcoming) {
   const paidTax = OV.taxMoved(S.events, null, S.taxPayments), taxPaid = (e, amount) => amount < 0 && paidTax.has(e.id);
   const isTax = e => /^taxes\/\d{4}$/.test(String(e.source || ''));
   const keySeen = key => (S.daily || []).filter(r => r.key === key).reduce((t, r) => t + (+r.amount || 0), 0) > 0.5;
-  const claimedPaid = (e, m, pays) => (pays ? !!(m.claim && keySeen(EV.claimKey(e, m.k))) : !!e.claim && keySeen(EV.claimKey(e)));
+  const { paid: claimed, unplaced } = EV.placePayments(S.events, S.daily, S.path), lastDayOf = e => EV.windowOf(e).to || EV.day(e.date), restIsDue = e => !!e.early && !e.early.settled && lastDayOf(e) >= today;
+  const paidInFull = e => (EV.paidSoFar(claimed.get(e) || []) >= 0.005 ? !restIsDue(e) : unplaced.has(EV.claimKey(e)) && lastDayOf(e) < today);
+  const claimedPaid = (e, m, pays) => !isTax(e) && (pays ? !!(m.claim && keySeen(EV.claimKey(e, m.k))) : !!e.claim && paidInFull(e));
   function statusOf(e, days, pays) {
     const back = d => +((d.payback || (!pays ? e.payback : null)) || {}).amount || 0;
     const inPeriod = (d, p) => { const s = spanOf(d.date, e.months); return !!s && s.start >= p.start && s.start <= p.end; };
@@ -119,7 +121,7 @@ function view(P, upcoming) {
     add(onYou({ uid: `alert-${a.id}`, kind: 'alert', start: a.due, title: alertTitle(a), link: a.group === 'tax' ? '#taxes' : '#overview', detail: [a.detail] }, a.due));
   for (const r of S.reminders || []) add({ uid: `remind-${r.id}`, kind: 'remind', start: r.date, title: r.label, link: '#home', detail: [r.note] });
 
-  for (const e of plain) {
+  for (const e of plain.filter(x => !(isTax(x) && !+x.amount))) {
     const pays = Array.isArray(e.payments) && e.payments.length ? e.payments : null, happens = spanOf(e.happens);
     const note = e.note ? String(e.note) : null;
     const moneyDays = pays ? pays.map((p, k) => ({ k, date: p.date, amount: +p.amount, paid: !!p.paid, payback: p.payback, claim: p.claim })) : [{ k: 0, date: e.date, amount: +e.amount || 0, paid: false }];
@@ -135,7 +137,7 @@ function view(P, upcoming) {
       if (!s || !status[i].open) return;
       const x = { uid: `event-${e.id}${pays ? `-${m.k + 1}` : ''}${happens ? '-money' : ''}`, kind: 'event', start: s.start, end: s.end,
         title: `${e.label}${pays && pays.length > 1 ? ` (${m.k + 1} of ${pays.length})` : ''}${happens ? (m.amount < 0 ? ': pay for it' : ': money in') : ''}${m.amount > 0 && s.end < today ? ' (late)' : ''}`, link: '#planned', detail: [
-          `${flow(m.amount)}.`, payback(m.payback), m.k === 0 ? payback(e.payback) : null, happens ? `It happens ${when(happens.start)}${happens.end !== happens.start ? ` to ${when(happens.end)}` : ''}.` : null, note] };
+          `${flow(m.amount)}.`, e.early && !pays && EV.paidSoFar(e.early.paid) >= 0.005 ? `${money(EV.paidSoFar(e.early.paid))} of it is paid.` : null, payback(m.payback), m.k === 0 ? payback(EV.paybackAhead(e)) : null, happens ? `It happens ${when(happens.start)}${happens.end !== happens.start ? ` to ${when(happens.end)}` : ''}.` : null, note] };
       add(m.amount < 0 ? onYou(x, s.end) : x);
     });
   }

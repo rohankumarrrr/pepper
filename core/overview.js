@@ -102,9 +102,9 @@ function statementsDue(statements, today) {
     .sort((a, b) => (a.dueOn < b.dueOn ? -1 : 1));
 }
 
-function settledReturns(open, rows, enough) {
+function settledReturns(open, rows, enough, took = {}) {
   const got = new Map(open.map(r => [r.key, 0])), on = {};
-  const count = (r, row) => { got.set(r.key, got.get(r.key) + +row.amount); if (!on[r.key] && got.get(r.key) >= enough(r)) on[r.key] = row.date; };
+  const count = (r, row) => { got.set(r.key, got.get(r.key) + +row.amount); (took[r.key] = took[r.key] || []).push(row); if (!on[r.key] && got.get(r.key) >= enough(r)) on[r.key] = row.date; };
   const states = open.map(r => r.key), named = row => TX.agencyIn(row.name, states), of = key => open.find(r => r.key === key) || open.find(r => r.combined && !(key === 'NJ' && r.besideNJ)), byDay = rows.slice().sort((a, b) => (a.date < b.date ? -1 : 1));
   for (const row of byDay.filter(named)) { const r = of(named(row)); if (r) count(r, row); }
   for (const row of byDay.filter(x => !named(x))) {
@@ -113,20 +113,54 @@ function settledReturns(open, rows, enough) {
   }
   return on;
 }
-function taxMoney(year, returns, deposits, taxPayments) {
+function taxMoney(year, returns, deposits, taxPayments, took) {
   const next = +year + 1, landed = (deposits || []).filter(d => d.date >= `${next}-01-15` && TX.isRefund(d));
   const paid = (taxPayments || []).filter(p => String(p.date || '') > `${next}-01-20`);
-  return Object.assign(settledReturns(returns.filter(r => !r.owes), landed, r => Math.min(100, 0.8 * r.amount)), settledReturns(returns.filter(r => r.owes), paid, r => 0.8 * r.amount));
+  return Object.assign(settledReturns(returns.filter(r => !r.owes), landed, r => Math.min(100, 0.8 * r.amount)), settledReturns(returns.filter(r => r.owes), paid, r => 0.8 * r.amount, took));
 }
-function taxMoved(events, deposits, taxPayments) {
-  const moved = new Set(), byYear = {};
-  for (const e of events || []) if (/^taxes\/\d{4}$/.test(e.source || '') && TX.returnOf(e.id)) (byYear[e.source.slice(6)] = byYear[e.source.slice(6)] || []).push(e);
+const isReturn = e => /^taxes\/\d{4}$/.test(e.source || '');
+function returnPayments(events, taxPayments) {
+  const room = {}, keep = (key, amount) => { room[key] = (room[key] || 0) + amount; };
+  for (const e of (events || []).filter(x => !isReturn(x))) {
+    for (const key of e.match || []) keep(key, Infinity);
+    if ((e.payments || []).length) e.payments.forEach((p, k) => p.claim && keep(Ev.claimKey(e, k), Math.abs(+p.amount || 0)));
+    else if (e.claim) keep(Ev.claimKey(e), Math.max(0, Ev.priceOf(e)));
+  }
+  return (taxPayments || []).slice().sort((a, b) => (a.date < b.date ? -1 : a.date > b.date ? 1 : 0)).flatMap(p => {
+    if (!p.filed || !(p.filed in room)) return p;
+    const itsOwn = Math.min(+p.amount, room[p.filed]), rest = round2(+p.amount - itsOwn);
+    room[p.filed] -= itsOwn;
+    return rest >= 0.5 ? Object.assign({}, p, { amount: rest, filed: undefined }) : [];
+  });
+}
+function taxMovedOn(events, deposits, taxPayments, paidOf = new Map()) {
+  const moved = new Map(), byYear = {};
+  for (const e of events || []) if (isReturn(e) && TX.returnOf(e.id)) (byYear[e.source.slice(6)] = byYear[e.source.slice(6)] || []).push(e);
   for (const [year, list] of Object.entries(byYear)) {
-    const on = taxMoney(year, list.map(e => ({ key: TX.returnOf(e.id), combined: e.id === 'tr' && !e.agency, besideNJ: list.some(x => x.id === 'tnj'), owes: +e.amount < 0, amount: Math.abs(+e.amount) })), deposits, taxPayments);
-    for (const e of list) if (on[TX.returnOf(e.id)]) moved.add(e.id);
+    const took = {}, on = taxMoney(year, list.map(e => ({ key: TX.returnOf(e.id), combined: e.id === 'tr' && !e.agency, besideNJ: list.some(x => x.id === 'tnj'), owes: +e.amount < 0, amount: Math.abs(+e.amount) })), deposits, taxPayments, took);
+    for (const e of list) paidOf.set(e, took[TX.returnOf(e.id)] || []);
+    for (const e of list) if (on[TX.returnOf(e.id)]) moved.set(e.id, on[TX.returnOf(e.id)]);
   }
   return moved;
 }
+const taxMoved = (events, deposits, taxPayments) => new Set(taxMovedOn(events, deposits, taxPayments).keys());
+function movedEarly(events, deposits, taxPayments, rows, path) {
+  const out = new Map(), taxPaid = new Map(), movedOn = taxMovedOn(events, deposits, taxPayments, taxPaid), claimed = Ev.claimedPayments(events, rows, path);
+  for (const e of events || []) {
+    const due = Ev.day(e.date), on = movedOn.get(e.id);
+    if (+e.months > 1) continue;
+    if (+e.amount > 0) { if (on < due) out.set(e, { settled: true, paid: [{ date: on, amount: +e.amount }] }); continue; }
+    const elsewhere = (taxPaid.get(e) || []).filter(p => !p.filed).map(p => ({ date: p.date, amount: +p.amount, filed: false }));
+    const paid = (claimed.get(e) || []).concat(elsewhere).filter(p => p.date < due).sort((x, y) => (x.date < y.date ? -1 : 1));
+    if (paid.length) out.set(e, { settled: on < due || Ev.paidSoFar(paid) >= Ev.priceOf(e) - 0.5, paid });
+  }
+  return out;
+}
+const onDayMoved = (events, early, rows, path) => {
+  const paid = Ev.claimedPayments(events, rows, path), nameOf = e => (e.claim ? Ev.claimKey(e) : null), sameName = e => nameOf(e) && events.filter(x => nameOf(x) === nameOf(e)).length > 1;
+  const itsOwn = e => (paid.has(e) && sameName(e) ? { purchases: paid.get(e).map(p => ({ date: p.date, key: nameOf(e), amount: p.amount })) } : null), moved = e => (+e.amount > 0 ? { date: early.get(e).paid[0].date, landed: true } : { early: early.get(e) });
+  return events.map(e => (early.has(e) || itsOwn(e) ? Object.assign({}, e, itsOwn(e), early.has(e) ? moved(e) : null) : e));
+};
 
 function upcoming(opts) {
   const { today, days, bills, A, daily } = opts;
@@ -141,7 +175,7 @@ function upcoming(opts) {
   if (A) {
     for (const r of A.reserves) if (r.date && inWin(r.date.length === 7 ? r.date + '-01' : r.date) && r.left > 0.5) items.push({ date: r.date.length === 7 ? r.date + '-01' : r.date, kind: 'reserve', label: r.label,
       note: r.owed > 0.5 ? `your ${fmt(r.reserved)} share, plus the ${fmt(r.owed)} ${r.payback.from || 'they'} pays back` : `left of the ${fmt(r.reserved)} reserved`, amount: r.left });
-    for (const x of A.incoming) if (x.date && !x.received && inWin(x.date)) items.push({ date: x.date, kind: 'in', label: x.label, amount: -B.stillToCome(x), expense: x.expense });
+    for (const x of A.incoming) if (x.date && !x.received && inWin(x.date) && B.stillToCome(x)) items.push({ date: x.date, kind: 'in', label: x.label, amount: -B.stillToCome(x), expense: x.expense });
     for (const r of A.reserves) {
       const by = r.owed > 0.5 ? (r.payback.by || A.period.end) : null;
       if (by && (inWin(by) || (by < start && now))) items.push({ date: by, kind: 'in', label: `${r.payback.from || 'Paid back'}: ${r.payback.for || r.label}`, note: 'paid back', amount: -r.owed, overdue: by < start || undefined, expense: r.expense });
@@ -193,10 +227,10 @@ function weekView(opts) {
     for (const i of ahead) if (i.overdue ? date === today : i.date === date) items.push(Object.assign({}, i, i.overdue ? { dueOn: i.date } : {}));
     if (date === today) for (const { r, due } of held) items.push({ kind: 'event', id: r.id, label: r.label, amount: round2(+r.left), note: r.note || '', overdue: true, dueOn: due, match: r.match || [] });
     for (const e of Ev ? Ev.slices(events) : events) {
-      if (e.archived || e.expense || String(e.date).length !== 10 || e.date !== date || !applies(e)) continue;
+      if (e.archived || e.expense || String(e.date).length !== 10 || e.date !== date || !applies(e) || e.landed || (e.early && e.early.settled)) continue;
       if (heldIds.has(e.parent || e.id) && date <= today) continue;
       if (+e.amount > 0 && (receivedIds.has(e.id) || receivedIds.has(e.parent) || items.some(i => i.kind === 'in' && i.label === e.label))) continue;
-      items.push({ kind: 'event', id: e.id, label: e.label, amount: round2(-(+e.amount || 0)), note: e.note || '', payback: e.payback || null, match: e.match || [] });
+      items.push({ kind: 'event', id: e.id, label: e.label, amount: round2(e.early ? Ev.priceOf(e) : -(+e.amount || 0)), note: e.note || '', payback: e.payback || null, match: e.match || [] });
     }
     for (const x of expenses) for (const n of x.next || []) {
       const late = n.bookBy < today;
@@ -303,6 +337,6 @@ function figuresAge(pulls, { now, timeZone, importedAt }) {
   return { since, day, old, failing, title: `Pepper’s figures are from ${at(since)}`, why, detail: [why, lastTry].filter(Boolean).join(' ') || null };
 }
 
-const api = { figuresAge, unreadBanks, todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, monthsOfFreedom };
+const api = { figuresAge, unreadBanks, todayView, todayCard, todaySpending, merchantName, logoName, logoPath, upcoming, weekStart, weekView, netWorthView, cardsView, addMonths, statementsDue, taxMoney, taxMoved, returnPayments, movedEarly, onDayMoved, monthsOfFreedom };
 if (node) module.exports = api; else root.Overview = api;
 })(typeof window !== 'undefined' ? window : globalThis);

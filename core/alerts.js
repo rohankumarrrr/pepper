@@ -76,7 +76,8 @@ function taxAlerts(ctx) {
   if (!T || !T.inputs || !T.result) return [];
   const Y = +T.year, today = ctx.today, open = `${Y + 1}-01-31`, deadline = `${Y + 1}-04-15`;
   if (today < open || today > addDays(deadline, 60)) return [];
-  const list = TX.returns(T.result), moved = O.taxMoney(Y, list, T.deposits, T.taxPayments), ahead = list.filter(r => !moved[r.key]), backs = ahead.filter(r => !r.owes), owed = ahead.filter(r => r.owes);
+  const list = TX.returns(T.result), paid = {}, moved = O.taxMoney(Y, list, T.deposits, T.taxPayments, paid), ahead = list.filter(r => !moved[r.key]), backs = ahead.filter(r => !r.owes);
+  const owed = ahead.filter(r => r.owes).map(r => Object.assign({}, r, { amount: r.amount - (paid[r.key] || []).reduce((n, p) => n + +p.amount, 0) }));
   const landed = list.filter(r => !r.owes && moved[r.key]).map(r => moved[r.key]).sort()[0], filedOn = T.inputs.filed || (landed && !owed.length ? landed : null);
   const left = days(today, deadline), level = left <= 7 ? 'urgent' : 'warn', and = l => (l.length < 2 ? l.join('') : `${l.slice(0, -1).join(', ')} and ${l[l.length - 1]}`);
   if (filedOn) {

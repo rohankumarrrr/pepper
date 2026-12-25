@@ -96,7 +96,7 @@ function run(ctx, opt) {
     for (const r of R.reserves || []) {
       if (countedBefore(r)) continue;
       const back = r.payback ? Math.max(0, +r.payback.amount || 0) : 0;
-      reserveItem(r, r.date || P.end, Math.max(0, (+r.total || 0) - (+r.spentBefore || 0)) + back);
+      reserveItem(r, r.date || P.end, B.setAside(r) + back);
       if (back) item(r.payback.by || P.end, paybackLabel(r), back, 'incoming', r.id + ':payback');
     }
     for (const x of R.incoming || []) item(x.date || P.start, x.label, B.stillToCome(x), 'incoming', x.id);

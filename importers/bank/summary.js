@@ -47,23 +47,23 @@ function keyFor(t, catMap) {
 }
 function claimsOf(events) {
   const pattern = n => { if (!n) return null; try { return new RegExp(n, 'i'); } catch (err) { return { test: s => s.toLowerCase().includes(String(n).toLowerCase()) }; } };
-  const one = (c, key, date, amount, once) => ({ key, category: c.category || null, name: pattern(c.name), min: c.min != null ? +c.min : null, max: c.max != null ? +c.max : null,
-    from: c.from || dstr(dnum(date) - (once ? 10 : 30)), to: c.to || null, amount, once });
+  const one = (c, key, from, amount, once) => ({ key, category: c.category || null, name: pattern(c.name), min: c.min != null ? +c.min : null, max: c.max != null ? +c.max : null,
+    from, to: c.to || null, amount, once });
   const out = [];
   for (const e of (events || []).filter(x => x && !x.archived && !x.expense)) {
     const pays = Array.isArray(e.payments) ? e.payments : [];
-    if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.windowOf(e).from || EV.day(e.date), Math.abs(+e.amount || 0), false));
-    pays.forEach((p, k) => { if (p && p.claim && typeof p.claim === 'object' && !p.paid) out.push(one(Object.assign({ category: e.claim && e.claim.category }, p.claim), EV.claimKey(e, k), EV.day(p.date), Math.abs(+p.amount || 0), true)); });
+    if (e.claim && typeof e.claim === 'object' && !pays.length) out.push(one(e.claim, EV.claimKey(e), EV.claimFrom(e), Math.abs(+e.amount || 0), false));
+    pays.forEach((p, k) => { if (p && p.claim && typeof p.claim === 'object' && !p.paid) out.push(one(Object.assign({ category: e.claim && e.claim.category }, p.claim), EV.claimKey(e, k), p.claim.from || dstr(dnum(EV.day(p.date)) - 10), Math.abs(+p.amount || 0), true)); });
   }
   return out.sort((a, b) => (a.from < b.from ? -1 : a.from > b.from ? 1 : 0));
 }
 function assignClaims(transactions, claims) {
-  const out = {}, got = {};
+  const out = {}, got = new Map();
   const spend = (transactions || []).filter(t => t.transaction_id && !t.plaid_deleted && +t.amount > 0)
     .sort((a, b) => (String(a.date) < String(b.date) ? -1 : String(a.date) > String(b.date) ? 1 : a.transaction_id < b.transaction_id ? -1 : 1));
   for (const t of spend) for (const c of claims || []) {
-    if ((c.once ? got[c.key] > 0 : (got[c.key] || 0) >= c.amount - 0.5) || !claimed(t, c)) continue;
-    out[t.transaction_id] = c.key; got[c.key] = (got[c.key] || 0) + +t.amount;
+    if ((c.once ? got.get(c) > 0 : (got.get(c) || 0) >= c.amount - 0.5) || !claimed(t, c)) continue;
+    out[t.transaction_id] = c.key; got.set(c, (got.get(c) || 0) + +t.amount);
     break;
   }
   return out;
@@ -190,7 +190,10 @@ function summarize(input) {
     if (!L) continue;
     if (t.plaid_deleted && t.pending && date >= depFrom) droppedPending.push(t.transaction_id);
     if (t.plaid_deleted) continue;
-    if (amount > 0 && L.bucket === 'cash' && date >= depFrom && TAX_PAYMENT.test(`${t.name} ${t.category_name || ''}`)) taxPayments.push({ id: t.transaction_id, date, amount: round2(amount), name: t.name || '' });
+    if (amount > 0 && L.bucket === 'cash' && date >= depFrom && TAX_PAYMENT.test(`${t.name} ${t.category_name || ''}`)) {
+      const { key } = keyFor(t, catMap) || {};
+      taxPayments.push(Object.assign({ id: t.transaction_id, date, amount: round2(amount), name: t.name || '' }, /^events\//.test(key) ? { filed: key } : {}));
+    }
     if (amount >= 0) continue;
     const cats = (t.plaid_category_strings || []).join('/');
     if (/Interest Earned/i.test(cats)) interestByMonth[date.slice(0, 7)] = round2((interestByMonth[date.slice(0, 7)] || 0) - amount);
