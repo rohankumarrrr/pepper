@@ -1,5 +1,5 @@
-const { chargesInBalance } = require('../bank/held.js');
-const { rowId } = require('./adapt.js');
+const { HELD_DAYS, chargesInBalance } = require('../bank/held.js');
+const { rowId, rowsHere } = require('./adapt.js');
 // External: Plaid serves only current balances and holdings, with no history.
 function plaidClient({ clientId, secret, base = 'https://production.plaid.com', fetchImpl = fetch }) {
   return async function call(pathname, body) {
@@ -36,13 +36,20 @@ function madeOn(store, t) {
   const before = t.pending_transaction_id && (store.transactions[t.pending_transaction_id] || store.removed[t.pending_transaction_id]);
   return before ? before.madeOn || before.date : null;
 }
+function pendingUntil(store, t, seen, nowISO) {
+  if (t.pending) return {};
+  const had = store.transactions[t.transaction_id], waiting = had ? had.pending : store.transactions[t.pending_transaction_id];
+  if (waiting) return seen ? { pendingAt: seen, postedBy: nowISO } : {};
+  const before = had || store.removed[t.pending_transaction_id];
+  return before && before.pendingAt ? { pendingAt: before.pendingAt, postedBy: before.postedBy || before.removedAt } : {};
+}
 function firstId(store, t) {
   const before = t.pending_transaction_id && (store.transactions[t.pending_transaction_id] || store.removed[t.pending_transaction_id]);
   return before ? before.first || before.transaction_id : t.pending_transaction_id || null;
 }
 
 async function syncTransactions(call, store, item, access_token, nowISO) {
-  const S = store.items[item.item_id];
+  const S = store.items[item.item_id], seen = S.rowsAt || S.syncedAt || null;
   for (let attempt = 0; ; attempt++) {
     const arriving = !S.historyDone, added = new Map(), removed = [];
     let cursor = S.cursor || null, status = null;
@@ -60,16 +67,16 @@ async function syncTransactions(call, store, item, access_token, nowISO) {
       continue;
     }
     for (const t of added.values()) {
-      const had = store.transactions[t.transaction_id], made = (had && had.madeOn) || madeOn(store, t), was = (had && had.first) || firstId(store, t);
-      store.transactions[t.transaction_id] = Object.assign(slim(t, had ? had.seenAt : arriving ? t.date : nowISO), made ? { madeOn: made } : {}, was ? { first: was } : {});
+      const had = store.transactions[t.transaction_id], made = (had && had.madeOn) || madeOn(store, t), was = (had && had.first) || firstId(store, t), waited = pendingUntil(store, t, seen, nowISO);
+      store.transactions[t.transaction_id] = Object.assign(slim(t, had ? had.seenAt : arriving ? t.date : nowISO), made ? { madeOn: made } : {}, was ? { first: was } : {}, waited);
       delete store.removed[t.transaction_id];
     }
     for (const id of removed) {
       if (added.has(id)) continue;
       const had = store.transactions[id];
-      if (had) { store.removed[id] = Object.assign(had, { removedAt: nowISO }); delete store.transactions[id]; }
+      if (had) { store.removed[id] = Object.assign(had, { removedAt: nowISO }, had.pending && seen ? { pendingAt: seen } : {}); delete store.transactions[id]; }
     }
-    S.cursor = cursor; S.transactionsStatus = status; S.historyDone = S.historyDone || status === 'HISTORICAL_UPDATE_COMPLETE';
+    S.cursor = cursor; S.rowsAt = nowISO; S.transactionsStatus = status; S.historyDone = S.historyDone || status === 'HISTORICAL_UPDATE_COMPLETE';
     return { added: added.size, removed: removed.length };
   }
 }
@@ -104,11 +111,10 @@ const NOT_OFFERED = /INVALID_PRODUCT|PRODUCTS_NOT_SUPPORTED|NO_LIABILITY_ACCOUNT
 const isRefusal = e => FIGURE_STEPS.includes(e.step) && !NOT_OFFERED.test(e.code);
 const lastErrors = S => ((S.last && S.last.errors) || []).map(said => { const [step, code] = said.split(': '); return { step, code }; });
 const lastReadInFull = S => (lastErrors(S).some(isRefusal) ? null : S.syncedAt || null);
-const HELD_DAYS = 60;
 function noteHeld(store, nowISO, today) {
   for (const [id, a] of Object.entries(store.accounts).filter(([, x]) => x.type === 'credit' && x.at === nowISO && x.current != null)) {
-    const pending = Object.values(store.transactions).filter(t => t.account_id === id && t.pending && +t.amount > 0), rowsRead = lastReadInFull(store.items[a.item_id]) === nowISO;
-    const held = rowsRead ? chargesInBalance(a, pending) : null, kept = Object.entries(store.inBalance[id] || {}).filter(([d]) => d >= nextDay(today, -HELD_DAYS));
+    const notSettled = Object.values(store.transactions).filter(t => t.account_id === id && (t.pending || t.date >= today) && +t.amount > 0), S = store.items[a.item_id], rowsRead = lastReadInFull(S) === nowISO && rowsHere(S);
+    const held = rowsRead ? chargesInBalance(a, notSettled) : null, kept = Object.entries(store.inBalance[id] || {}).filter(([d]) => d >= nextDay(today, -HELD_DAYS));
     store.inBalance[id] = Object.assign(Object.fromEntries(kept), { [today]: held && Object.fromEntries(held.map(t => [rowId(t), t.amount])) });
   }
 }
@@ -176,7 +182,7 @@ async function syncAll(io, opts) {
     added += last.added || 0; removed += last.removed || 0;
   }
   store.syncedAt = now.toISOString();
-  if (io.settle) io.settle(store);
+  if (io.settle) io.settle(store, store.syncedAt);
   noteHeld(store, store.syncedAt, (opts && opts.today) || localDay(now));
   await io.save(store);
   return { store, errors, added, removed };

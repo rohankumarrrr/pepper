@@ -1,4 +1,5 @@
 'use strict';
+const HELD_DAYS = 60;
 function chargesInBalance(card, charges) {
   if (!charges.length) return [];
   if (!(+card.limit > 0) || !(+card.available > 0) || card.current == null) return null;
@@ -14,4 +15,4 @@ function chargesInBalance(card, charges) {
   return rows;
 }
 
-module.exports = { chargesInBalance };
+module.exports = { HELD_DAYS, chargesInBalance };

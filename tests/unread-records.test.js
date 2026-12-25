@@ -89,15 +89,22 @@ test('a part paid by a pending charge is no longer paid once the bank drops that
   assert.strictEqual((await p.part()).paid, undefined);
 });
 
+async function takenBefore() {
+  const p = await person(), budget = await p.doc('budgets/periods'), [mid] = budget.plan.periods, [account] = Object.keys(mid.opening.pendingByAccount);
+  assert.strictEqual(await p.store.getBlob(OPENINGS), null, 'an opening worked out at each pull needs no such record');
+  delete mid.opening.settlesOn;
+  await p.put('budgets/periods', budget);
+  await p.store.putBlob(OPENINGS, JSON.stringify({ mid: { pending: [{ id: 'plaid:item-2:hold', amount: HOLD.amount, account }] } }));
+  return p;
+}
 test('when the record of what was pending as a period began can’t be read, a pull leaves it alone, says so, and sets the opening cash right once it can', async () => {
   const later = async p => { p.gone.push('item-2:hold'); p.home.card.accounts[0].available += HOLD.amount; };
-  const never = await person();
-  assert.deepStrictEqual(JSON.parse(await never.store.getBlob(OPENINGS)).mid.pending.map(x => x.amount), [HOLD.amount]);
+  const never = await takenBefore();
   await later(never);
   await never.pull(3 * DAY); await never.pull(4 * DAY); await never.pull(4 * DAY + 2);
   assert.deepStrictEqual((await never.periods()).map(x => openingOf(x).corrections), [1, 0], 'the hold the bank dropped was put back into the first opening');
   for (const [how, damage] of Object.entries(DAMAGE)) {
-    const p = await person(), whole = await p.store.getBlob(OPENINGS), broken = damage(whole), before = await p.periods();
+    const p = await takenBefore(), whole = await p.store.getBlob(OPENINGS), broken = damage(whole), before = await p.periods();
     await later(p);
     await p.store.putBlob(OPENINGS, broken);
     await p.pull(3 * DAY);

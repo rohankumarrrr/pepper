@@ -62,18 +62,20 @@ function livePairs(st) {
   }
   return pairs;
 }
-function rejoin(st) {
+const rowsHere = item => !!item.rowsAt && item.transactionsStatus !== 'NOT_READY';
+function rejoin(st, nowISO) {
   const pairs = livePairs(st), rows = Object.values(st.transactions || {});
   let joined = 0;
   for (const [old, now] of Object.entries(pairs)) {
-    if (old === now) continue;
+    if (old === now || !rowsHere(itemOf(st, st.accounts[now]))) continue;
     const before = rows.filter(t => t.account_id === old), after = rows.filter(t => t.account_id === now);
     for (const [id, was] of matchRows(after.filter(t => !t.first), before)) {
-      Object.assign(st.transactions[id], { first: was.first || was.transaction_id, seenAt: was.seenAt }, was.madeOn ? { madeOn: was.madeOn } : {});
+      const row = st.transactions[id], { rowsAt } = itemOf(st, st.accounts[old]), until = was.pending ? { pendingAt: rowsAt, postedBy: nowISO } : was;
+      Object.assign(row, { first: was.first || was.transaction_id, seenAt: was.seenAt }, was.madeOn ? { madeOn: was.madeOn } : {}, until.pendingAt && !row.pending ? { pendingAt: until.pendingAt, postedBy: until.postedBy } : {});
       delete st.transactions[was.transaction_id];
       joined++;
     }
-    for (const t of before) if (t.pending && st.transactions[t.transaction_id]) delete st.transactions[t.transaction_id];
+    for (const t of before) if (t.pending && st.transactions[t.transaction_id]) { st.removed[t.transaction_id] = Object.assign(t, { removedAt: nowISO, unlisted: true }); delete st.transactions[t.transaction_id]; }
   }
   return joined;
 }
@@ -83,8 +85,8 @@ function shapeRow(t, o) {
   return {
     transaction_id: o.id, account_id: o.account, date: o.date, amount: t.amount,
     name: rowName(t), normalized_merchant: t.merchant_name || null, original_clean_name: t.name || t.original_description || null, pending: !!t.pending,
-    category_name: o.category == null ? null : o.category, plaid_category_strings: legacyStrings(t), plaid_deleted: !!o.dropped,
-    internal_transfer: !!o.transfer, created_timestamp: t.seenAt || null,
+    category_name: o.category == null ? null : o.category, plaid_category_strings: legacyStrings(t), plaid_deleted: !!o.dropped, unlisted: !!t.unlisted,
+    internal_transfer: !!o.transfer, created_timestamp: t.seenAt || null, posted: t.pending ? null : t.date || null, pending_at: t.pendingAt || null, posted_by: t.postedBy || null,
   };
 }
 
@@ -125,4 +127,4 @@ function assemble({ st, pairs, today, shaped }) {
   };
 }
 
-module.exports = { MATCH_WINDOW_DAYS, matchRows, livePairs, rejoin, shapeRow, rowId, rowName, accountsOf, assemble, dnum, dstr };
+module.exports = { MATCH_WINDOW_DAYS, matchRows, livePairs, rowsHere, rejoin, shapeRow, rowId, rowName, accountsOf, assemble, dnum, dstr };

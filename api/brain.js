@@ -215,7 +215,7 @@ async function pull(ctx) {
     for (const name of kept.skipped) summary.notes.push(`Pepper doesn't know what kind of account ${name} is, so it isn't counted.`);
     if (arriving.length) summary.notes.push(`${arriving.join(', ')}: older transactions are still arriving from Plaid.`);
     summary.notes.push(...sf.notes, ...unreadRecords.map(k => RECORDS[k]));
-    if (unreadRecords.includes(K.openings)) summary.coverage.openingsUnread = summary.openings.filter(o => o.accounts).map(o => o.period);
+    if (unreadRecords.includes(K.openings)) summary.coverage.openingsUnread = summary.openings.filter(o => o.accounts && !o.again).map(o => o.period);
     const sfOn = sfr.read && !sfr.read.gone;
     sfReport = sfOn ? { asked: sfr.asked, refused: sfr.refused, next: sfr.next, ok: sfr.read.last ? sfr.read.last.ok : null, errors: sfErrors(sfr.read).map(e => e.msg), inUse: sf.banks } : null;
     purchases = SUM.purchasesFrom({ today, accounts: input.accounts, transactions: input.transactions, catMap: input.catMap, ledgerAccounts });

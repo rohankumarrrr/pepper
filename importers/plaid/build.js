@@ -169,8 +169,9 @@ function build({ st, today, catMap, overrides, ledgerAccounts, billList, program
     else if (from === 'pepper' && spend && date >= filedFrom) filed.push(Object.assign(row, { key, kind: r.kind, why: r.kind === 'spend' ? r.from : r.kind === 'transfer' ? r.how : r.income, seen: r.seen || 0 }));
   }
   const live = new Set(rows.flatMap(t => [t.first, t.pending_transaction_id].filter(Boolean)));
+  const held = new Set(Object.values(st.inBalance || {}).flatMap(days => Object.values(days).flatMap(rows => Object.keys(rows || {}))));
   for (const t of Object.values(st.removed || {})) {
-    if (!t.pending || !pairs[t.account_id] || live.has(t.first || t.transaction_id) || live.has(t.transaction_id)) continue;
+    if (!(t.pending || held.has(idOf(t))) || !pairs[t.account_id] || live.has(t.first || t.transaction_id) || live.has(t.transaction_id)) continue;
     shaped.push(A.shapeRow(t, { id: idOf(t), account: pairs[t.account_id], date: t.date, category: null, transfer: false, dropped: true }));
   }
   const g = Object.assign(A.assemble({ st, pairs, today, shaped }), { holdingsRaw: nativeHoldings(st, pairs) });

@@ -287,7 +287,7 @@ function receipt(M) {
   if (st === 'ahead') {
     const alloc = A.lines.reduce((a, l) => a + (+(A.current.budgets || {})[l.key] || 0), 0);
     return rl('Cash at the start', A.opening.cash)
-      + (A.onTheWayAtStart ? rl('Money on its way', A.onTheWayAtStart) + A.incoming.map(x => rs(esc(x.label), x.amount)).join('') : '')
+      + (A.onTheWayAtStart ? rl('Money on its way', A.onTheWayAtStart) + A.incoming.filter(x => x.dueAtStart).map(x => rs(esc(x.label), x.dueAtStart)).join('') : '')
       + (A.goalless ? rl('Spending plan', -A.pot) : rl(`Cash goal for ${U.dateYear(end)}`, -A.goal))
       + rl('Big expenses reserved', -A.reservedAtStart) + A.reserves.map(r => rs(esc(r.label), r.reserved)).join('')
       + (A.goalless ? rl(`Cash on ${U.dateYear(end)}`, A.endCash, 'tot') : rl('To spend', A.pot, 'tot'))

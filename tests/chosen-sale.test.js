@@ -286,6 +286,8 @@ test('an opening that already holds the sale never counts it again, whatever els
   const small = [unknown('2026-08-03', 20), buy('2026-08-05')], [without, withIt] = [[], [sale({ made: '2026-08-04', posted: '2026-08-04' })]].map(more => figures(stateOf(home({ today: '2026-08-06', pendingAtStart: 20 }, ...small, ...more))));
   assert.deepStrictEqual([withIt.cash, withIt.toSpend], [without.cash + HELD, without.toSpend], 'a period that opened with a $20 refund pending: the sale is in cash, and kept out of To spend');
   isRight(home({ today: '2026-08-06', pendingAtStart: HELD }, sale({ made: '2026-07-31', posted: '2026-08-04' }), buy('2026-08-05')), {}, 'a new period that opened with it pending');
+  const pay = home({ today: '2026-08-06', pendingAtStart: 2000, settlesOn: '2026-09-15' }, unknown('2026-08-03', 2000), sale({ made: '2026-07-31', posted: '2026-08-04' }), buy('2026-08-05'), unknown('2026-08-05', 60));
+  assert.strictEqual(figures(stateOf(pay)).cash, r2(bankOf(pay) - 60), 'a new period that opened with pay the balance didn’t show yet, which isn’t the sale');
   const H = home({ today: '2026-08-06' }, sale({ made: '2026-07-31', posted: '2026-08-01' }), buy('2026-08-05'), unknown('2026-08-05', 60));
   assert.strictEqual(figures(stateOf(H)).cash, r2(bankOf(H) - 60), 'a new period that starts the day it lands, with $60 nobody can explain');
 });

@@ -93,14 +93,16 @@ function applyOpenings(S) {
   const changes = [], dropped = new Set(S.droppedPending || []);
   for (const o of S.openings || []) {
     const p = periods.find(x => x.id === o.period);
-    if (!p || (p.opening && p.opening.accounts) || !o.accounts) continue;
-    p.opening = { asOf: o.asOf, accounts: o.accounts, pendingNet: o.pendingNet, pendingByAccount: o.pendingByAccount || {}, source: o.source, auto: true };
-    local[p.id] = { pending: o.pendingItems || [] };
-    changes.push(`${p.label}: opening cash taken from the bank balances.`);
+    const was = p && p.opening && p.opening.accounts ? p.opening : null;
+    if (!p || !o.accounts || (was && !(was.auto && was.settlesOn))) continue;
+    const next = { asOf: o.asOf, accounts: o.accounts, pendingNet: o.pendingNet, pendingByAccount: o.pendingByAccount, source: o.source, auto: true, settlesOn: was ? was.settlesOn : o.settlesOn };
+    if (JSON.stringify(was) === JSON.stringify(next)) continue;
+    p.opening = next;
+    changes.push(`${p.label}: opening cash ${was ? 'worked out again, because the bank changed something from before the period' : 'taken from the bank balances'}.`);
   }
   for (const p of periods) {
     const L = local[p.id];
-    if (!p.opening || !p.opening.auto || !L || !L.pending) continue;
+    if (!p.opening || !p.opening.auto || p.opening.settlesOn || !L || !L.pending) continue;
     const corrected = p.opening.dropped || [], all = L.pending.filter(x => dropped.has(x.id) && !corrected.includes(x.id));
     if (!all.length) continue;
     const gone = all.filter(x => !x.inBalance), inReading = all.filter(x => x.inBalance), amt = gone.reduce((a, x) => a + x.amount, 0), on = new Date().toISOString().slice(0, 10);
@@ -117,7 +119,6 @@ function applyOpenings(S) {
   if (!changes.length) return [];
   doc.savedAt = new Date().toISOString();
   writeCSV.json(periodsFile, doc);
-  writeCSV.json(localFile, local);
   return changes;
 }
 

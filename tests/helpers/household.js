@@ -35,7 +35,7 @@ function household(o) {
   const period = (id, start, end) => {
     const before = BU.addDays(start, -1);
     return Object.assign({ id, label: id, start, end, cashGoal: 500, incoming: (o.byHand || []).filter(x => x.date >= start && x.date <= end), reserves: (o.reserves || []).filter(r => r.date >= start && r.date <= end), weights: { groceries: 300 }, plans: [{ at: start, budgets: { groceries: 300 } }] },
-      start <= today ? { opening: Object.assign({ asOf: start, accounts: Object.fromEntries(Object.keys(OPENING).map(a => [a, bank(a, before)])), pendingNet: 0, pendingByAccount: {}, source: 'Bank balances', auto: true }, o.opening && o.opening.period === id ? { asOf: o.opening.asOf, accounts: Object.fromEntries(Object.keys(OPENING).map(a => [a, bank(a, o.opening.day)])), auto: false } : {}, o.pendingAtStart && id === 'august' ? { pendingNet: -o.pendingAtStart, pendingByAccount: { checking: -o.pendingAtStart } } : {}) } : {});
+      start <= today ? { opening: Object.assign({ asOf: start, accounts: Object.fromEntries(Object.keys(OPENING).map(a => [a, bank(a, before)])), pendingNet: 0, pendingByAccount: {}, source: 'Bank balances', auto: true }, o.opening && o.opening.period === id ? { asOf: o.opening.asOf, accounts: Object.fromEntries(Object.keys(OPENING).map(a => [a, bank(a, o.opening.day)])), auto: false } : {}, o.pendingAtStart && id === 'august' ? { pendingNet: -o.pendingAtStart, pendingByAccount: { checking: -o.pendingAtStart } } : {}, o.settlesOn && id === 'august' ? { settlesOn: o.settlesOn } : {}) } : {});
   };
   const periods = [period('july', '2026-07-01', '2026-07-31'), period('august', '2026-08-01', '2026-09-30')];
   const listFrom = periods.filter(p => p.end >= today).map(p => p.start).sort()[0] || today;

@@ -165,7 +165,7 @@ Pepper estimates. It isn't a tax preparer, and nothing in it is financial or tax
 npx wrangler d1 execute pepper --remote -c wrangler.deploy.json --command "DELETE FROM blobs WHERE key = 'local/matched'"
 ```
 
-That's the record of which charges paid for your plans. Charges you took off a part stay off, but a part paid by a pending charge stays paid if your bank dropped that charge meanwhile, until you take it off yourself. For what was pending when each budget period began, use `local/openings`: Pepper then can't put money back into an opening it already set, if your bank drops a charge that was pending at the time. On your computer the database is always called `pepper`, and `--local` goes in place of `--remote -c wrangler.deploy.json`.
+That's the record of which charges paid for your plans. Charges you took off a part stay off, but a part paid by a pending charge stays paid if your bank dropped that charge meanwhile, until you take it off yourself. For what was pending when each budget period began, use `local/openings`. Only openings set by an older version need it: Pepper then can't put money back into one if your bank drops a charge that was pending at the time. On your computer the database is always called `pepper`, and `--local` goes in place of `--remote -c wrangler.deploy.json`.
 
 Found a security problem? See [SECURITY.md](SECURITY.md).
 
