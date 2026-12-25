@@ -71,6 +71,7 @@ function context(store, ctx, args) {
 const dateArg = (v, name) => { if (v == null || v === '') return null; if (!DAY.test(v)) throw bad(`${name} must be YYYY-MM-DD`); return v; };
 const monthArg = (v, name) => { if (v == null || v === '') return null; if (!MONTH.test(v)) throw bad(`${name} must be YYYY-MM`); return v; };
 const daysBefore = (d, n) => BU.addDays(d, -n);
+const READING_LOOKBACK = 31;
 const RO = { readOnlyHint: true, openWorldHint: false };
 const UPCOMING_DAYS = 120;
 const TODAY = { type: 'string', description: 'The day to run the models on (YYYY-MM-DD, default today)' };
@@ -92,15 +93,30 @@ function upcomingItems(P, end) {
   return items.sort((x, y) => (!!x.overdue !== !!y.overdue ? (x.overdue ? -1 : 1) : x.date < y.date ? -1 : x.date > y.date ? 1 : 0));
 }
 
+async function settledBanks(c, banks) {
+  const D = await c.docs(['decisions', 'budgets/periods', 'budgets/txn-overrides', 'imports/review', 'budgets/deposits']), o = Object.assign({ periods: ((D['budgets/periods'] || {}).plan || {}).periods, overrides: D['budgets/txn-overrides'], review: D['imports/review'], deposits: (D['budgets/deposits'] || {}).deposits }, banks), rows = ST.saleRows(o);
+  if (!rows.length) return banks;
+  const decided = (D.decisions || []).filter(d => d.decided), P = await c.docs(decided.flatMap(d => [`decision/${d.id}`, `plan/${d.id}`])), ids = [...new Set(rows.map(r => r.at.id))];
+  const query = async (name, from, to, account) => (await c.store.seriesQuery(name, { from, to, eq: { account }, order: 'desc', limit: 1000 })).rows, isNew = r => !read.some(x => x.account === r.account && x.date === r.date);
+  const read = await query('balances', daysBefore(rows.map(r => r.date).sort()[0], READING_LOOKBACK), null, ids);
+  o.balances = banks.balances.filter(isNew).concat(read);
+  const days = ST.saleHits(o).filter(h => h.left || h.again || h.date >= daysBefore(c.today, READING_LOOKBACK)).map(h => h.date).sort();
+  if (!days.length) return banks;
+  const cash = o.accounts.filter(a => a.bucket === 'cash' || a.bucket === 'card').map(a => a.id), from = daysBefore(days[0], READING_LOOKBACK), to = BU.addDays(days[days.length - 1], ST.PENDING_DAYS);
+  read.push(...await query('balances', from, to, cash));
+  o.balances = banks.balances.filter(isNew).concat(read);
+  return ST.settleSale(Object.assign(o, { transactions: await query('transactions', from, to, cash), chosenOn: ST.saleChosenOn(decided, k => P[k]) }));
+}
+
 const TOOLS = [
   {
     name: 'overview', title: 'Where things stand',
     description: 'Net worth (pending charges counted, as every page shows it), cash after cards (pending charges counted), what\'s invested, each account\'s latest balance, cards against their limits, card statements still to pay, and months of freedom (as Home shows it). Start here.',
     inputSchema: { type: 'object', properties: {} },
     async run(c) {
-      const D = await c.docs(['profile/accounts', 'imports/banks', 'budgets/history']), accts = (D['profile/accounts'] || {}).accounts || [], li = D['imports/banks'] || {};
-      const latest = (await c.store.seriesQuery('balances', { latest: 'account', eq: { account: accts.map(a => a.id) }, limit: 200 })).rows;
-      const nw = (await c.store.seriesQuery('netWorth', { limit: 20 })).rows.reverse();
+      const D = await c.docs(['profile/accounts', 'imports/banks', 'budgets/history']), accts = (D['profile/accounts'] || {}).accounts || [];
+      const banks = { accounts: accts, lastImport: D['imports/banks'] || {}, balances: (await c.store.seriesQuery('balances', { latest: 'account', eq: { account: accts.map(a => a.id) }, limit: 200 })).rows, netWorth: (await c.store.seriesQuery('netWorth', { limit: 20 })).rows.reverse() };
+      const { lastImport: li, netWorth: nw, balances } = await settledBanks(c, banks), latest = Object.values(BU.latestBalances(balances)), asRead = OV.netWorthView(banks);
       const bal = Object.fromEntries(latest.map(r => [r.account, r]));
       const sb = FC.startBalances({ accounts: accts, balances: latest, lastImport: li });
       const N = OV.netWorthView({ netWorth: nw, balances: latest, accounts: accts, lastImport: li });
@@ -108,7 +124,7 @@ const TOOLS = [
       const free = OV.monthsOfFreedom({ today: c.today, history: D['budgets/history'], actuals: await c.store.series('actuals'), accounts: accts, balances: latest, lastImport: li });
       return {
         today: c.today,
-        netWorth: { total: N.latest, asBalancesShow: N.recorded, pending: N.pending, date: N.date, changeSinceLastPull: N.sincePrevious, changeOverWeek: N.sinceWeek,
+        netWorth: { total: N.latest, asBalancesShow: asRead.recorded, pending: N.pending, date: N.date, changeSinceLastPull: asRead.sincePrevious, changeOverWeek: N.sinceWeek, ...(N.note ? { note: N.note } : {}),
           what: 'total counts the pending charges the balances don\'t show yet (pending), like cash.afterCards; it\'s the figure Pepper\'s pages show and the forecast starts from. asBalancesShow is the banks\' own figure, which the history in balances keeps. changeSinceLastPull compares the balances alone; changeOverWeek runs from the week-ago figure to total.' },
         cash: { afterCards: r2(sb.b.cash), pendingNotInBalances: r2(sb.pendingAdj), what: 'checking and savings minus card balances, with pending charges the balances don\'t show yet' },
         invested: { roth: r2(sb.b.roth), brokerage: r2(sb.b.brokerage), k401: r2(sb.b.k401), total: r2(sb.b.roth + sb.b.brokerage + sb.b.k401) },
@@ -313,7 +329,7 @@ const TOOLS = [
       const TL = P.timeline(), F = TL.F, M = TL.M, key = TL.baseKey, sim = M && key && M.sims[key], G = P.planGoal();
       return {
         today: P.today,
-        start: F ? Object.assign({ asOf: F.asOf }, F.start) : null,
+        start: F ? Object.assign({ asOf: F.asOf }, F.start, F.note ? { note: F.note } : {}) : null,
         months: F ? F.months.map(m => ({ month: m.ym, living: m.living, interest: m.interest, growth: m.growth, items: m.events.map(e => ({ date: e.date, label: e.label, amount: r2(e.amount) })), end: m.end })) : [],
         until: F ? F.until : null, at: F ? F.at : null,
         uncovered: F ? F.uncovered : [],

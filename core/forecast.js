@@ -148,13 +148,13 @@ function run(ctx, opt) {
     x.interestPayment = IA.length ? r2(x.avgEarning * iaRate) : null;
     delete x.earning;
   }
-  const at = days.length ? days[days.length - 1] : Object.assign({ date: lastDay }, start);
-  return {
+  const at = days.length ? days[days.length - 1] : Object.assign({ date: lastDay }, start), { saleNote } = (ctx.lastImport && ctx.lastImport.coverage) || {};
+  return Object.assign(saleNote ? { note: saleNote } : {}, {
     spend: Object.fromEntries(spend),
     from: today, until, path, asOf: S.asOf, pendingAdj: S.pendingAdj, transit, start, at: snap(at), days, months, items, covered, uncovered,
     assumptions: { cashApy: +A.cashApy || 0, investReturn: +A.investReturn || 0 }, period: A0 ? { id: P0.id, label: P0.label, end: P0.end, incoming: A0.incoming } : null,
     interest: IA.length ? { accounts: IA.map(a => a.account), balance: r2(iaBal), monthlyRate: iaRate, gap: r2(iaGap) } : null,
-  };
+  });
 }
 
 function on(F, day) {

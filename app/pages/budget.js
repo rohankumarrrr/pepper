@@ -170,7 +170,7 @@ function cashCard(M) {
     return `<section class="card b-cash dt-only" aria-label="Cash goal">${head}<p class="figl">${U.money(A.goal, 0)}</p><p class="sub">the goal; it opens with ${U.money(A.opening.cash, 0)}</p></section>`;
   }
   const scale = Math.max(T.goal, T.projectedEnd, 1), gap = T.gap;
-  const say = gap >= 0.5 ? `<span class="good num">${U.money(gap, 0)} above</span> the goal: the unassigned money` : gap <= -0.5 ? `<span class="bad num">${U.money(-gap, 0)} short of</span> the goal` : 'Right on the goal';
+  const say = gap >= 0.5 ? `<span class="good num">${U.money(gap, 0)} above</span> the goal: ${A.now.kept ? `${U.money(A.now.kept, 0)} of it is from your brokerage sale` : 'the unassigned money'}` : gap <= -0.5 ? `<span class="bad num">${U.money(-gap, 0)} short of</span> the goal` : 'Right on the goal';
   return `<section class="card b-cash dt-only" aria-label="Cash on ${end}">${head}
     <p class="figl">${U.money(T.projectedEnd, 0)}</p>
     <p class="sub">if every line ends ${isMonth(p) ? U.monthName(p.start) : 'the period'} on plan</p>
@@ -254,6 +254,7 @@ function waterfall(M) {
   if (on >= 0.005) steps.push({ op: '+', label: 'On its way', ex: allInterest ? 'Interest landing before the period ends' : 'Paybacks, pay and interest due before it ends', v: on, kind: 'in' });
   if (A.goalless) steps.push({ op: '−', label: st === 'ahead' ? 'Spending plan' : 'Left in your spending plan', ex: 'What the lines still hold', v: -(st === 'ahead' ? A.pot : Math.max(0, Tt.left)), kind: 'out' });
   else steps.push({ op: '−', label: `Cash goal for ${end}`, ex: `What ${isMonth(p) ? U.monthName(p.start) : 'this period'} has to leave in the bank`, v: -A.goal, kind: 'out' });
+  if (!A.goalless && st !== 'ahead' && A.now.kept) steps.push({ op: '−', label: 'From your brokerage sale', ex: 'Kept out of what you have to spend', v: -A.now.kept, kind: 'out' });
   if (res >= 0.005) steps.push({ op: '−', label: 'Reserved', ex: 'Big expenses set aside this period', v: -res, kind: 'out' });
   const total = A.goalless ? A.endCash : st === 'ahead' ? A.pot : A.now.replanPot;
   let run = 0;
@@ -308,6 +309,7 @@ function receipt(M) {
     : rs(`${pl === A.plans[0] ? 'Set' : pl.auto ? 'Daily re-plan' : 'Re-planned'} ${U.dateLabel(pl.at)} from ${cents(pl.basis.cash)} cash`, pl.basis.pot))).join('');
   return cash + (still.length ? rl('Still on its way', A.onTheWayNow) + still.map(x => rs(esc(x.label), x.amount)).join('') : '')
     + (A.goalless ? rl('Left in your spending plan', -Math.max(0, Tt.left)) : rl(`Cash goal for ${U.dateYear(end)}`, -A.goal))
+    + (!A.goalless && A.now.kept ? rl('From your brokerage sale, kept out of To spend', -A.now.kept) : '')
     + (held.length ? rl('Big expenses still reserved', -A.reservesLeft) + held.map(r => rs(esc(r.label), r.left)).join('') : '')
     + (A.goalless ? rl(`Cash on ${U.dateYear(end)}`, A.endCash, 'tot') : rl('To spend', A.now.replanPot, 'tot'))
     + (plans ? `<div class="rl"><span>How the plan was set</span></div>${plans}` : '');

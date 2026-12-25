@@ -53,6 +53,7 @@ function outlook(ctx) {
   const ok = T.gap >= -0.5, coming = (A.incoming || []).filter(x => B.stillToCome(x) > 0), held = (A.reserves || []).filter(r => r.left > 0.004);
   const rows = coming.map(x => U.row({ name: 'On its way', sub: `${esc(x.label)}${x.date ? ` · ${U.dateLabel(x.date)}` : ''}`, amt: U.signed(B.stillToCome(x), 2), tone: 'good' }))
     .concat(held.map(r => U.row({ name: 'Set aside', sub: `${esc(r.label)}${r.date ? `, ${U.dateLabel(r.date)}` : ''}`, amt: U.money(r.left, 2) })))
+    .concat(A.now.kept ? [U.row({ name: 'From your brokerage sale', sub: 'Kept out of what you have to spend', amt: U.money(A.now.kept, 2) })] : [])
     .concat(Math.abs(A.totals.spare || 0) >= 1 ? [U.row({ name: A.totals.spare > 0 ? 'Unassigned' : 'Short of the lines', sub: A.totals.spare > 0 ? 'Not in any category yet' : 'Re-plan to bring them in line', amt: U.money(Math.abs(A.totals.spare), 2), tone: A.totals.spare > 0 ? '' : 'bad' })] : []);
   return U.card({ title: `Cash on ${U.dateLabel(T.goalDate)}`, more: ['How it’s worked out', `#budget/${encodeURIComponent(A.period.id)}`] },
     `<p class="figl">${U.money(T.projectedEnd, 0)}</p>
@@ -161,7 +162,7 @@ function netWorth(ctx) {
   const svg = `<defs><linearGradient id="home-nw" x1="0" y1="0" x2="0" y2="1"><stop offset="0" stop-color="#805CFF" stop-opacity=".35"/><stop offset="1" stop-color="#805CFF" stop-opacity="0"/></linearGradient></defs>
     <path d="${area}" fill="url(#home-nw)"/><path d="${L.path(pts.map((p, x) => ({ x, y: +p.net_worth })))}" fill="none" stroke="#B9A6FF" stroke-width="2" vector-effect="non-scaling-stroke"/>`;
   return U.card({ title: 'Net worth', more: ['Accounts', '#accounts'] },
-    `<p class="figl">${U.money(N.latest, 0)} <span class="sub of"><span class="${change < 0 ? 'bad' : 'good'}">${U.signed(change, 0)}</span> since ${U.dateLabel(first.date)}</span></p>
+    `<p class="figl">${U.money(N.latest, 0)} <span class="sub of"><span class="${change < 0 ? 'bad' : 'good'}">${U.signed(change, 0)}</span> since ${U.dateLabel(first.date)}</span></p>${N.note ? `<p class="sub">${esc(N.note)}</p>` : ''}
     ${U.chart(L.W, L.H, svg, 'Net worth over the last month')}
     <div class="nw-split">${[['Cash', N.cash], ['Invested', N.invested], [N.owedLabel, N.owed]].map(([k, v]) => `<div><div class="lbl">${k}</div><div class="amt l">${U.money(v, 0)}</div></div>`).join('')}</div>${freedom(ctx)}`);
 }

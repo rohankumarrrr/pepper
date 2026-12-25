@@ -237,14 +237,14 @@ function netWorthView(opts) {
   const pendingOn = f => round2(-sum(pend.filter(x => f(bucketOf[x.account])), x => +x.net || 0));
   const pending = pendingOn(b => b === 'cash' || b === 'card');
   const recorded = latest ? +latest.net_worth : null, now = recorded == null ? null : round2(recorded + pending);
-  const owed = round2(part(b => b === 'card' || b === 'loan') + pendingOn(b => b === 'card'));
-  return {
+  const owed = round2(part(b => b === 'card' || b === 'loan') + pendingOn(b => b === 'card')), { saleNote } = (opts.lastImport && opts.lastImport.coverage) || {};
+  return Object.assign(saleNote ? { note: saleNote } : {}, {
     latest: now, recorded, pending, date: latest ? latest.date : null,
     sincePrevious: latest && prev && prev.netWorth != null ? round2(recorded - prev.netWorth) : null, previousAt: prev ? prev.importedAt : null,
     sinceWeek: latest && weekAgo ? round2(now - +weekAgo.net_worth) : null, weekDate: weekAgo ? weekAgo.date : null,
     cash: round2(part(b => b === 'cash') + pendingOn(b => b === 'cash')), invested: part(b => INVESTED.includes(b)),
     owed, owedLabel: owed >= 0.5 ? 'Card credit' : 'Owed',
-  };
+  });
 }
 
 function cardsView(opts) {

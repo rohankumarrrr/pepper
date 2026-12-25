@@ -372,20 +372,31 @@ function analyze(period, ctx) {
   const gotSince = x => (!x.receivedOn || x.receivedOn >= from ? (x.received ? x.amount : x.receivedSoFar || 0) : 0);
   const interestIn = (ctx.deposits || []).filter(dp => dp.kind === 'interest' && !used.has(dp.id) && cashIds.has(dp.account) && dp.date >= from);
   const incomeIn = (ctx.deposits || []).filter(dp => dp.income && !used.has(dp.id) && cashIds.has(dp.account) && dp.date >= from);
-  let ledger = null;
+  const sale = !projected && cov.sale && cov.sale.landed && cov.sale.landed >= from && cov.sale.landed <= P.end ? cov.sale : null;
+  const moneyWasPending = !projected && Object.values(P.opening.pendingByAccount || { all: P.opening.pendingNet }).some(v => +v < 0);
+  const notInOpening = !!sale && !moneyWasPending && (sale.landed > from || !!P.opening.auto);
+  let ledger = null, kept = notInOpening ? sale.amount : 0;
   if (!projected && thruAll && thruAll >= P.start) {
     const since = rowsAll.filter(r => r.date >= from);
     const spentSince = sum(since, r => +r.amount);
-    const arrived = sum(incoming, gotSince) + sum(incomeIn, dp => dp.amount);
     const interest = round2(sum(interestIn, dp => dp.amount));
-    const invested = sum(reserves.filter(r => r.invest && r.moved && (!r.date || r.date >= from)), r => r.full);
+    const invested = sum(reserves.filter(r => r.invest && r.moved && (!r.date || r.date >= from)), r => r.full), saleIn = [];
+    const arrivedNow = () => sum(incoming, gotSince) + sum(incomeIn.concat(saleIn), dp => dp.amount);
+    if (sale) {
+      const byHand = incoming.find(x => x.received && gotSince(x) && !x.into && Math.abs(x.amount - sale.amount) <= Math.max(25, sale.amount * 0.05));
+      const missing = Math.abs(balancesCash - (openingCash - spentSince + arrivedNow() + interest - invested) - sale.amount) <= 1;
+      if (missing) kept = sale.amount;
+      if (missing || (notInOpening && !byHand)) saleIn.push({ name: sale.label, amount: sale.amount, date: sale.landed });
+      else if (notInOpening) byHand.amount = sale.amount;
+    }
+    const arrived = arrivedNow();
     ledger = round2(openingCash - spentSince + arrived + interest - invested);
     const parts = { from, opening: openingCash, spent: round2(spentSince), arrived: round2(arrived), interest, invested: round2(invested),
       arrivedItems: incoming.map(x => ({ label: x.label, amount: round2(gotSince(x)), on: x.receivedOn || null })).filter(x => Math.abs(x.amount) >= 0.005)
-        .concat(incomeIn.map(dp => ({ label: dp.name, amount: dp.amount, on: dp.date }))) };
+        .concat(incomeIn.concat(saleIn).map(dp => ({ label: dp.name, amount: dp.amount, on: dp.date }))) };
     Object.assign(cashNow, { fromBalances: balancesCash, ledger, total: ledger, source: 'transactions', interest, parts });
   }
-  const replanPot = goalless ? round2(Math.max(0, T.left)) : round2(cashNow.total + onTheWayNow - goal - reservesLeft);
+  const replanPot = goalless ? round2(Math.max(0, T.left)) : round2(cashNow.total + onTheWayNow - goal - reservesLeft - kept);
   const live = !projected && !goalless;
   T.spare = live ? round2(replanPot - T.left) : T.unallocated;
   const endCash = projected ? round2(openingCash + onTheWayAtStart - T.budget - reservedAtStart)
@@ -427,6 +438,7 @@ function analyze(period, ctx) {
   if (ledger != null) {
     const diff = round2(balancesCash - ledger);
     const txs = ctx.transactions || null, openPend = P.opening.pendingByAccount || null;
+    const isSale = m => cov.sale && m.account === cov.sale.account && m.date === cov.sale.date && Math.abs(+m.amount + cov.sale.amount) < 0.005, counted = m => (isSale(m) ? kept : m.date >= from && (kept || !thruAll || m.date <= thruAll));
     const accounts = [], acctName = id => ((ctx.accounts || []).find(a => a.id === id) || {}).name || id;
     if (txs) for (const r of cashNow.rows) {
       const open = P.opening.accounts[r.id];
@@ -434,13 +446,13 @@ function analyze(period, ctx) {
       const mine = txs.filter(t => t.account === r.id);
       if (!openPend && +P.opening.pendingNet && mine.length) continue;
       const pendNow = sum(pend.filter(x => x.account === r.id && x.inBalance === false), x => (+x.net || 0) + (+x.transit || 0));
-      const movedOwn = sum((cov.moves || []).filter(m => m.account === r.id && m.date >= from && (!thruAll || m.date <= thruAll)), m => +m.amount);
+      const movedOwn = sum((cov.moves || []).filter(m => m.account === r.id && counted(m)), m => +m.amount);
       const spent = sum(mine.filter(t => t.date >= from && (!thruAll || t.date <= thruAll)), t => +t.amount);
       const arrived = sum(incoming, x => (gotSince(x) && x.into ? x.into[r.id] || 0 : 0)) + sum(interestIn.concat(incomeIn).filter(dp => dp.account === r.id), dp => dp.amount);
       const moved = round2((r.balance - pendNow) - (open - ((openPend || {})[r.id] || 0)));
       const off = round2(moved + spent + movedOwn - arrived);
       if (Math.abs(off) < 25) continue;
-      const recent = today ? (cov.moves || []).filter(m => m.account === r.id && m.date >= from && (!thruAll || m.date <= thruAll) && span(m.date, today) <= CATCH_UP_DAYS) : [];
+      const recent = today ? (cov.moves || []).filter(m => m.account === r.id && counted(m) && span(m.date, today) <= CATCH_UP_DAYS) : [];
       const lag = catchingUp(off, recent);
       accounts.push(Object.assign({ id: r.id, name: r.name, off, noTransactions: !mine.length && !(ctx.deposits || []).some(dp => dp.account === r.id) }, recent.length ? { moving: true } : {}, lag ? { catchingUp: lag.map(m => {
         const other = (cov.moves || []).find(o => o.account !== r.id && o.date === m.date && Math.abs(+o.amount + +m.amount) < 0.005);
@@ -479,7 +491,7 @@ function analyze(period, ctx) {
     incoming, incomeIn, onTheWayAtStart: round2(onTheWayAtStart), onTheWayNow: round2(onTheWayNow),
     reserves, reservedAtStart: round2(reservedAtStart), reservesLeft: round2(reservesLeft),
     pot, potPerDay: round2(pot / N), plans, current, lines, totals: T, startingPlan: plans.length ? startingPlanOf(plans[0], lines) : null,
-    now: { cash: cashNow, replanPot, replanFrom: today && today > P.start ? minD(today, P.end) : P.start },
+    now: Object.assign({ cash: cashNow, replanPot, replanFrom: today && today > P.start ? minD(today, P.end) : P.start }, kept ? { kept } : {}),
     recon, flags,
   };
 }

@@ -116,6 +116,7 @@ function hero(ctx, N, pts) {
     <div class="ac-hero-top"><div class="ac-hero-fig"><p class="lbl">Net worth</p><p class="figx">${U.money(N.latest, 0)}</p>
       <p class="ac-deltas">${delta(N.sinceWeek, N.weekDate ? U.dateLabel(N.weekDate) : '')}${y0 ? delta(ytd, U.dateLabel(y0.date)) : ''}</p></div>
       <div class="ac-hero-side">${seg}<div class="ac-legend sub">${keys.join('')}</div></div></div>
+    ${N.note ? `<p class="sub ac-proj-note">${esc(N.note)}</p>` : ''}
     <div class="chart ac-chart"></div>
     <p class="sub ac-proj-note">${P.plan.length > 1 || P.branches.length ? 'Solid is what happened. Dashed and hatched is what your plan and each option project.' : ''}</p></section>` };
 }
@@ -171,6 +172,7 @@ function heads(ctx) {
   if (base && endOf(base) != null) rows.push(U.row({ name: `End of ${y}`, sub: `with ${esc(base.name)}${alt.map(b => (endOf(b) != null ? ` · ${U.money(endOf(b), 0)} with ${esc(b.name)}` : '')).join('')}`, amt: `<b class="strong">${U.money(endOf(base), 0)}</b>` }));
   if (!base && F) rows.push(U.row({ name: `Your plan, ${U.dateLabel(U.addDays(F.until, -1))}`, sub: 'Where your budget periods take it', amt: U.money(F.at.nw, 0) }));
   const notes = [];
+  if (F && F.note) notes.push(F.note);
   if (F && Math.abs(F.transit || 0) >= 25) notes.push(`Banks show ${U.money(Math.abs(F.transit), 0)} ${F.transit > 0 ? 'less' : 'more'} than your transactions explain.`);
   if (F && (F.uncovered || []).length) notes.push(`No budget period for ${F.uncovered.map(u => U.span(u.from, u.to)).join(', ')}: the offer’s costs stand in.`);
   return { T, base, alt, end, html: U.card({ title: 'Where it heads', more: T.d ? [T.d.title, `#sim/${encodeURIComponent(T.d.id)}`] : null, cls: 'ac-heads' },

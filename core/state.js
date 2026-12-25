@@ -180,6 +180,109 @@ function simulateDecision(S, id) {
   Object.assign(M, { sims: c.sims, ranking: c.ranking, horizon: c.horizon });
 }
 
+const SALE_NAMES = { fidelity: ['fidelity', 'fid bkg svc'], schwab: ['schwab'] };
+const SAME_READING = 1, SMALL_MOVE = 0.02, PENDING_DAYS = 14, POSTING_DAYS = 4, STRETCHES = 3, MOST_TRIES = 5000;
+const plain = v => ` ${String(v || '').toLowerCase().replace(/[^a-z]+/g, ' ').trim()} `;
+const cents = v => Math.round(+v * 100);
+function addsUpTo(total, rows, within = 0) {
+  const parts = rows.map(m => cents(m.amount)).sort((a, b) => Math.abs(b) - Math.abs(a)), room = parts.map((v, k) => parts.slice(k).reduce(([lo, hi], x) => [lo + Math.min(0, x), hi + Math.max(0, x)], [0, 0]));
+  let tries = MOST_TRIES;
+  const go = (k, left) => Math.abs(left) <= within || (k < parts.length && tries-- > 0 && left >= room[k][0] - within && left <= room[k][1] + within && (go(k + 1, left - parts[k]) || go(k + 1, left)));
+  return go(0, cents(total)) || (tries > 0 ? false : null);
+}
+function flowPlan(id, doc) {
+  const def = doc(`decision/${id}`), saved = doc(`plan/${id}`);
+  return def && def.type === 'cashflow' ? mergeDeep(clone(def.plan), (saved && saved.plan) || {}) : null;
+}
+function saleChosenOn(decisions, doc) {
+  return (decisions || []).filter(d => {
+    const plan = d.decided && !isArchived(d) && flowPlan(d.id, doc), path = plan && (plan.paths || {})[d.decided];
+    return path && !path.archived && (path.bridge || {}).source === 'brokerage';
+  }).map(d => d.decidedOn).filter(Boolean).sort()[0] || null;
+}
+function saleRows(o) {
+  if (!o.lastImport) return [];
+  const li = o.lastImport, cov = li.coverage || {}, moves = cov.moves || [], open = o.accounts.filter(a => a.active !== false), banks = new Set(open.filter(a => a.bucket === 'cash').map(a => a.id));
+  const names = a => { const own = plain((a.bank || {}).institution); return [own].concat(Object.entries(SALE_NAMES).filter(([bank]) => own.includes(plain(bank))).flatMap(([, wordings]) => wordings.map(plain))).filter(w => w.trim()); };
+  const listFrom = (o.periods || []).filter(p => p.end >= li.asOf).map(p => p.start).sort()[0] || li.asOf;
+  const yours = (o.overrides || {}).overrides || {}, filed = Object.values(yours).concat(((o.review || {}).filed || []).filter(r => !yours[r.id]));
+  return filed.filter(r => r && r.date && r.key === 'ignore' && +r.amount < 0).flatMap(r => {
+    const at = open.filter(a => a.bucket === 'brokerage' && names(a).some(w => plain(r.name).includes(w)));
+    const rows = moves.filter(m => banks.has(m.account) && m.date === r.date && cents(m.amount) === cents(r.amount)), [listed] = rows;
+    const waiting = (cov.pending || []).filter(p => +p.transit && (!listed || rows.some(m => m.account === p.account))).map(p => {
+      const others = moves.filter(m => m !== listed && m.account === p.account).concat(filed.filter(x => x !== r && x.key === 'ignore' && x.date < listFrom)).filter(m => m.date >= BU.addDays(li.asOf, -PENDING_DAYS));
+      const withIt = addsUpTo(p.transit - r.amount, others), without = addsUpTo(p.transit, others);
+      return withIt && without === false ? 'pending' : withIt === false && without ? 'posted' : 'unclear';
+    });
+    return at.length === 1 && !waiting.includes('pending') && (listed || r.date < listFrom) ? [{ date: r.date, amount: -r.amount, at: at[0], listed, account: (listed || {}).account, sure: !waiting.includes('unclear') && (!!listed || r.by === 'you'), times: rows.length || Infinity }] : [];
+  }).filter((r, k, all) => all.slice(0, k).filter(x => x.date === r.date && x.amount === r.amount && x.at === r.at).length < r.times);
+}
+function stillShown(row, readings) {
+  const on = readings.find(r => r.date === row.date), before = readings.filter(r => r.date < row.date).pop();
+  const start = [on, before].find(r => r && Math.abs(r.balance - row.amount) <= SAME_READING), small = row.amount * SMALL_MOVE;
+  if (!start) return null;
+  let was = +start.balance, left = start === on && before && before.balance - was >= row.amount - small ? 0 : row.amount;
+  const days = [[row.date, Math.min(left, was)]];
+  let ended = null, again = false;
+  const near = () => Math.abs(was - row.amount) <= small;
+  for (const r of readings.filter(x => x.date > start.date)) {
+    const moved = r.balance - was, still = left > 0;
+    was = +r.balance;
+    if (moved <= small) left += moved;
+    if (left <= small || was < 1) left = 0;
+    if (still && !left && !near()) ended = r.date;
+    again = !!ended && near() && (again || r.date <= BU.addDays(ended, PENDING_DAYS));
+    days.push([r.date, Math.min(left, was)]);
+  }
+  return Object.assign({ left, again, days }, row);
+}
+function landing(o, row) {
+  const banks = o.accounts.filter(a => a.active !== false && (a.bucket === 'cash' || a.bucket === 'card')).map(a => a.id), last = BU.addDays(row.date, PENDING_DAYS), of = {};
+  for (const b of o.balances) if (banks.includes(b.account) && b.date <= last) (of[b.account] = of[b.account] || []).push(b);
+  for (const id of Object.keys(of)) of[id].sort((a, b) => (a.date < b.date ? -1 : 1));
+  const on = (id, day) => (of[id] || []).filter(b => b.date <= day).pop(), days = [...new Set(Object.values(of).flat().map(b => b.date))].filter(d => d >= BU.addDays(row.date, -PENDING_DAYS)).sort();
+  const paid = (o.transactions || []).concat((o.deposits || []).filter(x => !(o.transactions || []).some(t => t.account === x.account && t.date === x.date && cents(t.amount) === -cents(x.amount))).map(x => ({ account: x.account, date: x.date, amount: -x.amount })));
+  const ways = [[banks, paid]].concat(row.account ? [[[row.account], paid.concat(((o.lastImport.coverage || {}).moves || []).filter(m => m !== row.listed))]] : []);
+  let unsure = o.lastImport.asOf > last;
+  for (const day of days.filter(d => d >= row.date)) {
+    let here = false, notYet = false;
+    for (const base of days.filter(d => d < day).slice(-STRETCHES)) for (const [ids, rows] of ways) {
+      if (ids.some(id => on(id, day) && !on(id, base))) continue;
+      const total = d => ids.reduce((a, id) => a + +(on(id, d) || { balance: 0 }).balance, 0), fell = total(base) - total(day), known = rows.filter(t => ids.includes(t.account) && t.date > BU.addDays(base, -POSTING_DAYS) && t.date <= day);
+      const flat = addsUpTo(fell, known, SAME_READING * 100), rose = addsUpTo(fell + row.amount, known, SAME_READING * 100);
+      if (rose && flat === false) here = true;
+      if (flat && rose === false) notYet = true;
+    }
+    if (here && !notYet) return { landed: day, unsure: false };
+    if (here || !notYet) unsure = true;
+  }
+  return { landed: null, unsure };
+}
+function lessCash(H, x, off) {
+  if (!H) return H;
+  const row = H.holdings.find(h => h.account === x.at.id && IV.isCash(h)) || { account: x.at.id, ticker: 'SPAXX', name: 'Cash (money market)', type: 'cash', cash: true, price: 1, qty: 0 };
+  const key = `${row.account}/${row.ticker}`, pts = (H.qty || {})[key] || [], held = d => (pts.filter(p => p[0] <= d).pop() || [d, 0])[1], qty = r2(row.qty - off('9999'));
+  const days = [...new Set(x.days.concat(pts).map(p => p[0]).concat(x.landed).filter(d => d >= x.landed))].sort();
+  return Object.assign({}, H, { holdings: H.holdings.filter(h => h !== row).concat(qty ? [Object.assign({}, row, { qty, value: qty })] : []), qty: Object.assign({}, H.qty, { [key]: pts.filter(p => p[0] < x.landed).concat(days.map(d => [d, r2(held(d) - off(d))])) }) });
+}
+const readings = (o, id) => o.balances.filter(b => b.account === id).sort((a, b) => (a.date < b.date ? -1 : 1));
+const saleHits = o => saleRows(o).map(r => stillShown(r, readings(o, r.at.id))).filter(Boolean);
+function settleSale(o) {
+  const hits = saleHits(o).map(h => Object.assign(h, landing(o, h)));
+  const chosen = hits.filter(h => h.sure && o.chosenOn && h.date >= o.chosenOn), one = chosen.length === 1 ? chosen[0] : null, x = one && one.landed ? one : null;
+  const maybe = hits.filter(h => h !== x && (h.landed || h.unsure)), twice = maybe.find(h => h.left) || hits.find(h => (h.landed || h.unsure) && h.again), sale = one && { date: one.date, landed: one.landed, amount: one.amount, account: one.account, label: one.at.name };
+  const say = more => Object.assign({}, o.lastImport, { coverage: Object.assign({}, o.lastImport.coverage, more) }), what = h => [(h.at.bank || {}).institution, BU.fmt(h.amount), BU.label(h.date)];
+  const mayBeTwice = h => { const [who, much, day] = what(h); return { saleNote: `The ${much} from ${who} that landed in your bank on ${day} may be counted twice, because ${who} ${h.left ? 'still shows it' : 'shows it again'}. This clears up by itself when ${who} catches up.` }; };
+  if (!x) return sale || twice ? Object.assign({}, o, { lastImport: say(Object.assign(sale ? { sale } : {}, twice ? mayBeTwice(twice) : {})) }) : o;
+  const [who, much, day] = what(x), off = d => (d < x.landed ? 0 : x.days.filter(p => p[0] <= d).pop()[1]);
+  const shown = readings(o, x.at.id).filter(r => r.date <= x.landed).pop(), unread = shown.date < x.landed ? [Object.assign({}, shown, { date: x.landed })] : [];
+  const less = keys => r => (off(r.date) ? Object.assign({}, r, Object.fromEntries(keys.map(k => [k, r2(r[k] - off(r.date))]))) : r), brokerage = less(['balance']);
+  return Object.assign({}, o, {
+    balances: o.balances.concat(unread).map(r => (r.account === x.at.id ? brokerage(r) : r)), netWorth: o.netWorth.map(less(['brokerage', 'net_worth'])), holdings: lessCash(o.holdings, x, off),
+    lastImport: say(Object.assign({ sale }, twice ? mayBeTwice(twice) : x.left ? { saleNote: `${who} still shows the ${much} that landed in your bank on ${day}. Pepper counts it once, in your cash, until ${who} catches up.` } : {})),
+  });
+}
+
 const HUB_SERIES = { 'profile/balances': 'balances', 'profile/net-worth': 'netWorth', 'budgets/actuals': 'actuals', 'budgets/daily': 'daily', 'budgets/transactions': 'transactions' };
 const fromHub = H => ({ docs: H.docs, expenses: H.expenses, series: Object.fromEntries(Object.entries(HUB_SERIES).map(([k, n]) => [n, Array.isArray(H.series[k]) ? H.series[k] : []])) });
 
@@ -219,11 +322,14 @@ function load(S, data) {
   const lots = doc('profile/lots'), fidelity = doc('profile/fidelity'), holdings = doc('imports/holdings');
   S.lotsDoc = lots && lots.plan ? lots : null;
   S.fidelityDoc = fidelity && fidelity.plan ? fidelity : { savedAt: null, plan: null };
-  S.holdingsDoc = holdings && holdings.holdings ? holdings : null;
+  const asRead = holdings && holdings.holdings ? holdings : null;
+  const settled = settleSale({ accounts: S.accounts.accounts, balances: S.balances, netWorth: S.netWorth, lastImport: S.lastImport, holdings: asRead, periods: periodList(S), overrides: doc('budgets/txn-overrides'), review: doc('imports/review'), transactions: S.transactions, deposits: S.deposits, chosenOn: saleChosenOn(decisions, doc) });
+  Object.assign(S, { balances: settled.balances, netWorth: settled.netWorth, lastImport: settled.lastImport, holdingsDoc: settled.holdings });
   S.inv = null;
   delete S.invError;
   if (S.holdingsDoc) {
-    try { S.inv = IV.model({ holdings: S.holdingsDoc, lots: S.lotsDoc && S.lotsDoc.plan, fidelity: S.fidelityDoc.plan, accounts: S.accounts.accounts, today: S.today }); }
+    const invOf = H => IV.model({ holdings: H, lots: S.lotsDoc && S.lotsDoc.plan, fidelity: S.fidelityDoc.plan, accounts: S.accounts.accounts, today: S.today });
+    try { S.inv = invOf(S.holdingsDoc); if (S.holdingsDoc !== asRead) S.inv.dividends = invOf(asRead).dividends; }
     catch (e) { S.invError = e.message; }
   }
   S.sales = [];
@@ -232,9 +338,8 @@ function load(S, data) {
   for (const d of S.decisions) {
     const def = doc(`decision/${d.id}`) || {};
     if (def.type === 'cashflow') {
-      const P = doc(`plan/${d.id}`);
       S.models[d.id] = { flow: true, defaults: def.plan, options: Object.entries(def.plan.paths || {}).map(([key, X]) => ({ key, name: X.name })) };
-      S.plans[d.id] = mergeDeep(clone(def.plan), (P && P.plan) || {});
+      S.plans[d.id] = flowPlan(d.id, doc);
       continue;
     }
     let defaults;
@@ -468,7 +573,7 @@ function build(data, opt) {
 const api = {
   build, load, fromHub, summaryOf, handoffFor, planEvents, mergeDeep, isArchived, kindsFor, netOf, partsOfBal, baseDecision, forecastCtx,
   payOfOption, payPartsOfOption, vestsOfOption, investOfOption, withShared, simulateDecision, refreshPlannedPeriods, settle, planGoal,
-  netWorthTimeline, bankInterest, bankDividends, fidelityConversion, applyBankInterest, applyBankDividends, applyFidelityConversion, brokerageGains, applyBrokerageGains, FOLLOWED, retakeTax, plannedSales,
+  netWorthTimeline, bankInterest, bankDividends, fidelityConversion, applyBankInterest, applyBankDividends, applyFidelityConversion, brokerageGains, applyBrokerageGains, FOLLOWED, retakeTax, plannedSales, saleChosenOn, saleRows, saleHits, settleSale, PENDING_DAYS,
   openingFor, bankRun, latestBalances, flowModel, flowAlerts, rewards, alerts, cashFlow,
 };
 if (node) module.exports = api; else root.PepperState = api;
