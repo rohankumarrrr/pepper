@@ -3,7 +3,7 @@ const LB = require('../core/labels.js');
 const CN = require('./connections.js');
 const { BLOB_KEYS: K } = require('./blobs.js');
 
-const CAP_PER_DAY = 20, TIMED_EVERY_MS = 2 * 3600e3, PRESSED_EVERY_MS = 10 * 60e3, WINDOW_DAYS = 45, KEEP_DAYS = 400, TIMEOUT_MS = 30000, PAIR_DAYS = 5;
+const CAP_PER_DAY = 20, TIMED_EVERY_MS = 2 * 3600e3, PRESSED_EVERY_MS = 10 * 60e3, WINDOW_DAYS = 45, KEEP_DAYS = 400, TIMEOUT_MS = 30000, PAIR_DAYS = 5, UNLISTED_NOTE_DAYS = 14;
 const DAY_MS = 864e5;
 const parse = (t, dflt) => { try { return JSON.parse(t); } catch (e) { return dflt; } };
 const dayIn = (tz, d) => new Intl.DateTimeFormat('en-CA', { timeZone: tz || 'America/New_York', year: 'numeric', month: '2-digit', day: '2-digit' }).format(d);
@@ -17,6 +17,7 @@ const fail = (code, status, message) => Object.assign(new Error(message), { code
 const BAD_TOKEN = 'That isn\'t a SimpleFIN setup token. Copy the whole token from SimpleFIN Bridge and paste it again.';
 const CLAIMED = 'SimpleFIN says that setup token was already used or doesn\'t exist. If you didn\'t use it yourself, someone else may have: disable it at SimpleFIN Bridge and make a new one.';
 const REVOKED = 'SimpleFIN refused Pepper\'s access: it was disabled or revoked. Make a new setup token at SimpleFIN Bridge and connect it on Accounts.';
+const NOT_A_LIST = 'SimpleFIN answered with something that isn\'t its account list.';
 const UNPAID = 'SimpleFIN says the subscription needs paying before it sends more.';
 
 function simplefinUrl(text) {
@@ -100,8 +101,9 @@ async function fetchAccounts(access, start, fetchImpl) {
   if (r.status === 402) return none(402, 'gen.payment', UNPAID);
   if (!r.ok) return none(r.status, 'gen.http', `SimpleFIN answered ${r.status}.`);
   let body;
-  try { body = await r.json(); } catch (e) { return none(r.status, 'gen.parse', 'SimpleFIN answered with something that isn\'t its account list.'); }
-  return Object.assign({ status: r.status }, parseAccounts(body && typeof body === 'object' ? body : {}));
+  try { body = await r.json(); } catch (e) { return none(r.status, 'gen.parse', NOT_A_LIST); }
+  if (!body || !Array.isArray(body.accounts)) return none(r.status, 'gen.parse', NOT_A_LIST);
+  return Object.assign({ status: r.status }, parseAccounts(body));
 }
 
 const failing = errors => errors.some(e => /^gen\./.test(e.code) && e.code !== 'gen.api');
@@ -115,7 +117,8 @@ function merge(prev, got, o) {
     for (const t of a.transactions) rows[t.id] = { id: t.id, date: t.posted ? utcDay(t.posted * 1000) : t.transacted ? utcDay(t.transacted * 1000) : o.readDay, amount: t.amount, description: t.description, pending: t.pending };
     const days = Object.fromEntries(Object.entries(was.days || {}).filter(([d]) => d >= cut));
     if (a.balanceDate) { const d = dayIn(o.timeZone, new Date(a.balanceDate * 1000)); days[d < o.readDay ? d : o.readDay] = a.balance; }
-    accounts[a.id] = { conn: a.conn, name: a.name, seen: o.at, balance: a.balance, available: a.available, balanceAt: a.balanceDate ? new Date(a.balanceDate * 1000).toISOString() : was.balanceAt || null, days, rows };
+    const on = a.balanceDate ? new Date(a.balanceDate * 1000).toISOString() : was.balanceAt || null, older = !!was.balanceAt && !!on && on < was.balanceAt, B = older ? was : a;
+    accounts[a.id] = { conn: a.conn, name: a.name, seen: o.at, balance: B.balance, available: B.available, balanceAt: older ? was.balanceAt : on, days, rows };
   }
   return Object.assign({}, prev, {
     last: { at: o.at, ok: !failed, status: got.status, start: o.start, errors: got.errors }, lastOkAt: failed ? prev.lastOkAt || null : o.at,
@@ -157,10 +160,15 @@ function withSimplefin(st, rd, today) {
   const plaidBanks = Object.values(st.items || {}).filter(i => !i.removed).map(i => i.institution).filter(Boolean), plaidRe = LB.ownBanks(plaidBanks), plaidRows = Object.values(st.transactions || {});
   const already = new Set();
   for (const [id, a] of Object.entries(rd.accounts || {})) {
-    if (!a.seen || (last.ok && a.seen !== rd.lastOkAt)) continue;
+    const errs = last.errors.filter(e => e.account_id === id || (!!e.conn_id && e.conn_id === a.conn)), unnamed = last.errors.filter(e => !e.account_id && !e.conn_id), left = last.ok && a.seen !== rd.lastOkAt;
+    if (!a.seen) continue;
     const C = (rd.connections || {})[a.conn] || {}, bank = C.name || 'SimpleFIN';
+    if (left && !errs.length && !unnamed.length) {
+      if (Date.parse(last.at) - Date.parse(a.seen) < UNLISTED_NOTE_DAYS * DAY_MS) found.notes.push(`SimpleFIN no longer lists ${a.name || 'an account'} at ${bank}, so Pepper stopped counting it.`);
+      continue;
+    }
     if (plaidRe && plaidRe.test(`${C.name || ''} ${C.org || ''}`)) { already.add(bank); continue; }
-    const errs = last.errors.filter(e => e.account_id === id || (!!e.conn_id && e.conn_id === a.conn)), fresh = rd.gone || (last.ok && !errs.length), said = fresh ? [] : errs.length ? errs : last.errors;
+    const fresh = rd.gone || (last.ok && !left && !errs.length), said = fresh ? [] : errs.length ? errs : unnamed.length ? unnamed : last.errors;
     if (!fresh) found.notes.push(`SimpleFIN couldn't read ${bank}${said.some(e => e.msg) ? ` (${said.map(e => e.msg).filter(Boolean).join(' ')})` : ''}, so Pepper shows what it last sent, from ${label(Object.keys(a.days || {}).sort().pop())}.`);
     const credit = !/check|saving/i.test(a.name) && (CARD.test(a.name) || [a.balance].concat(Object.values(a.days || {})).some(v => v < 0)), pid = accountId(id), iid = itemId(a.conn), ownRe = LB.ownBanks(plaidBanks), sign = credit ? -1 : 1;
     out.items[iid] = { via: 'simplefin', institution: bank, institution_id: null, added: rd.connectedAt, syncedAt: last.at, historyDone: true, lastTransactionsUpdate: a.balanceAt, removed: !!rd.gone, error: !fresh && CN.signsIn(last, said) ? 'ITEM_LOGIN_REQUIRED' : null };

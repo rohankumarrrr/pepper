@@ -44,6 +44,7 @@ A mistake that happened twice gets a check that fails on it, at the highest leve
 | Building the state simulates a job only through the years its simulation shows, and one whose last year is over is marked as failed while the rest still builds | `tests/build-years.test.js` counts the years taxed |
 | An agent's changes, undone newest first, put each document back | `tests/undo.test.js` |
 | Money that comes in, a pending charge and an envelope each count once | `tests/plan-board.test.js`, `tests/pages-home.test.js`, `tests/planned-sale.test.js` |
+| A savings account SimpleFIN can't read keeps its last balance, an older balance never replaces a newer one, and an account it no longer lists says why it stopped counting | `tests/simplefin.test.js` |
 | A job is taxed, priced and named where it is, and its sign-on is withheld at that state's rate | `tests/another-city.test.js`, `tests/cashflow.test.js` |
 | A tax rule that doesn't cover someone says so instead of guessing | `tests/tax-states.test.js` |
 | A new Pepper with no data draws every page and says what to do next | `tests/pages-setup.test.js`, `tests/onboarding.test.js` and `tests/browser/first-run.mjs` |
